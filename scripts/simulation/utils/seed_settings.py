@@ -1,13 +1,16 @@
 """Seed-finder scattering tolerance (sigmaScattering) of the GridTriplet seed finder, validated from the config.
 
-v23 seeding option B (Daniel 2026-11-29): seed-finder field 3 T, minPt 0.65 GeV, sigmaScattering 7.5. At fixed
-triplet geometry the r-z slope test scales its scattering term as (sigmaScattering / Bz)^2, so 7.5 at 3 T gives the
-window that 5 gave at 2 T (testbed/v23_plan/r5). Configs written before v23 have no key and keep the historical 5.
+v23 seeding, per campaign (Daniel 2026-11-29): seed-finder field 3 T and minPt 0.65 GeV in both; sigmaScattering 7.5
+for PU0 (option B: at fixed triplet geometry the r-z slope test scales its scattering term as (sigmaScattering / Bz)^2,
+so 7.5 at 3 T gives the window that 5 gave at 2 T, testbed/v23_plan/r5, r6) and 5 for PU200 (7.5 lost 0.7-3.6% of
+the efficiency in every conclusive PU200 bin, r6). Both campaign configs set the key explicitly. Configs written
+before v23 have no key and keep the historical 5.
 
 Pure python (no ACTS), so the rules are unit-tested without the image.
 """
 import math
 import re
+import struct
 
 KEY = "seed_sigma_scattering"
 HISTORICAL = 5.0          # value hard-coded in digi_and_reco.py up to v23 option A / ctl; ACTS default too
@@ -51,8 +54,23 @@ def resolve_sigma_scattering(cfg: dict):
 
 
 def readback_matches(configured: float, readback: float) -> bool:
-    """The ACTS config stores sigmaScattering as float32: equal within 1e-6 relative."""
+    """Generic float32 read-back (minPt, field): equal within 1e-6 relative."""
     return math.isfinite(readback) and abs(readback - configured) <= 1e-6 * max(1.0, abs(configured))
+
+
+def float32(x: float) -> float:
+    """x rounded to IEEE float32 (the type of the ACTS seed-finder config fields), as a python float."""
+    return struct.unpack("f", struct.pack("f", float(x)))[0]
+
+
+def sigma_readback_matches(configured: float, readback: float) -> bool:
+    """sigmaScattering is a float32 field set directly from the config value (no unit conversion): the read-back must
+    be exactly the configured value rounded to float32, finite and positive (Codex r6: a relative tolerance admitted
+    7.50000715 for 7.5 and a zero read-back for a tiny configured value)."""
+    if not (isinstance(readback, (int, float)) and not isinstance(readback, bool)):
+        return False
+    readback = float(readback)
+    return math.isfinite(readback) and readback > 0 and readback == float32(configured)
 
 
 # Seeding settings bound by the v23 launch record (v23_control freeze) and compared with each run's read-back.
@@ -77,6 +95,6 @@ def readback_problems(frozen: dict, container_record: dict) -> list:
         got = cr.get(rk)
         if not isinstance(got, (int, float)) or isinstance(got, bool):
             probs.append(f"{rk} missing from the run's read-back")
-        elif not readback_matches(float(want), float(got)):
+        elif not (sigma_readback_matches if k == KEY else readback_matches)(float(want), float(got)):
             probs.append(f"{rk} = {got} read back, frozen {k} = {want}")
     return probs

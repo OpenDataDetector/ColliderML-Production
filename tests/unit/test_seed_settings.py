@@ -1,4 +1,5 @@
-"""Seeding option B (v23): sigmaScattering from the config, validated, read back and bound by the launch record."""
+"""v23 seeding: sigmaScattering from the config (PU0 7.5, PU200 5, Daniel 2026-11-29), validated, read back and bound
+by the launch record."""
 import importlib.util
 import math
 import sys
@@ -59,6 +60,21 @@ def test_readback_float32():
     assert not ss.readback_matches(7.5, math.nan)
 
 
+def test_sigma_readback_is_exact_at_float32():
+    """Codex r6 (low): the sigma read-back must be the configured value rounded to float32, not within a tolerance."""
+    import numpy as np
+    for v in (7.5, 5.0, 5, 6.1, 1e-3):
+        assert ss.sigma_readback_matches(v, float(np.float32(v)))
+    assert not ss.sigma_readback_matches(7.5, 7.50000715)          # passed the old 1e-6 relative tolerance
+    assert not ss.sigma_readback_matches(1e-50, 0.0)               # tiny configured value, zero read-back
+    assert not ss.sigma_readback_matches(7.5, math.nan)
+    assert not ss.sigma_readback_matches(7.5, True)
+    assert not ss.sigma_readback_matches(6.1, 6.1)                 # 6.1 is not a float32 value: the read-back is f32(6.1)
+    frozen = {"seed_sigma_scattering": 7.5}
+    assert ss.readback_problems(frozen, {"seed_finder_sigmaScattering": 7.50000715})
+    assert ss.readback_problems(frozen, {"seed_finder_sigmaScattering": 7.5}) == []
+
+
 def test_readback_problems():
     frozen = {"seeding_bfield_tesla": 3.0, "seed_min_pt_gev": 0.65, "seed_sigma_scattering": 7.5,
               "seeding_require_detector_match": True, "num_seeds_per_spm": None}
@@ -74,14 +90,19 @@ def test_readback_problems():
     assert ss.readback_problems(frozen | {"seeding_bfield_tesla": "detector"}, good) == []
 
 
-def test_v23_campaign_configs_are_option_b():
-    for camp in ("hard_scatter", "full_pileup"):
+SIGMA = {"hard_scatter": 7.5, "full_pileup": 5.0}     # Daniel 2026-11-29: per-campaign seed settings
+
+
+def test_v23_campaign_configs_per_campaign_sigma():
+    for camp, sigma in SIGMA.items():
         c = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/digitization_config.yaml"))
-        assert c["seed_sigma_scattering"] == 7.5
+        assert "seed_sigma_scattering" in c, camp                   # explicit, also where it equals the historical 5
+        assert c["seed_sigma_scattering"] == sigma
         assert c["seeding_bfield_tesla"] == 3.0
         assert c["seed_min_pt_gev"] == 0.65
         assert c["seeding_require_detector_match"] is True
-        assert ss.resolve_sigma_scattering(c) == (7.5, "config seed_sigma_scattering")
+        assert c["num_seeds_per_spm"] == 40
+        assert ss.resolve_sigma_scattering(c) == (sigma, "config seed_sigma_scattering")
 
 
 def test_historical_configs_keep_5():
@@ -93,22 +114,26 @@ def test_historical_configs_keep_5():
             assert ss.resolve_sigma_scattering(c)[0] == 5.0
 
 
-def test_generator_writes_option_b(tmp_path):
+def test_generator_writes_per_campaign_sigma(tmp_path):
     gen = _load(REPO / "scripts" / "production" / "make_v23_configs.py", "make_v23_configs_t")
     for src, dst, kind in gen.JOBS:
         if kind != "tracking":
             continue
         t = gen.build(src, dst, kind, gen.ST)
         c = yaml.safe_load(t)
-        assert c["seed_sigma_scattering"] == 7.5, dst
+        assert c["seed_sigma_scattering"] == SIGMA[src.split("/")[0]], dst
         # the committed config is exactly the generator's output
         assert t == (REPO / "configs_production" / dst).read_text(), dst
 
 
-def test_spec_requires_option_b():
+def test_spec_requires_per_campaign_settings():
     spec = yaml.safe_load(open(REPO / "configs_production" / "v23_launch_spec.yaml"))
-    for camp in ("hard_scatter", "full_pileup"):
-        assert spec["required_seed_settings"][camp]["seed_sigma_scattering"] == 7.5
+    for camp, sigma in SIGMA.items():
+        want = spec["required_seed_settings"][camp]
+        assert want["seed_sigma_scattering"] == sigma
+        assert want["num_seeds_per_spm"] == 40
+        assert (want["seeding_bfield_tesla"], want["seed_min_pt_gev"]) == (3.0, 0.65)
+    assert spec["tracking_p5_rule"] == {"full_pileup": "no_significant_loss", "hard_scatter": "production"}
 
 
 def test_digi_and_reco_uses_the_validated_value():
@@ -116,4 +141,4 @@ def test_digi_and_reco_uses_the_validated_value():
     assert "sigmaScattering=5" not in src
     assert "sigmaScattering=seed_sigma_scattering" in src
     assert 'readback["seed_finder_sigmaScattering"] = float(_sc.sigmaScattering)' in src
-    assert "readback_matches(seed_sigma_scattering" in src
+    assert "sigma_readback_matches(seed_sigma_scattering" in src

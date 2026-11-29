@@ -395,7 +395,7 @@ def pandora_record_problems(frozen: bool | None, container_record: dict | None) 
 
 
 def seed_settings_problems(name: str, eff: dict, want: dict | None) -> list[str]:
-    """Seeding option B at freeze: the tracking config's seeding settings equal the spec's required_seed_settings,
+    """v23 seed settings at freeze (per campaign): the tracking config's seeding settings equal the spec's required_seed_settings,
     seed_sigma_scattering is explicit in both and valid (finite, positive; no look-alike key)."""
     probs = []
     ss = seed_settings.frozen_settings(eff)
@@ -448,7 +448,8 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
            "authorization": {k: auth.get(k) for k in ("approved_sha", "authorized_by", "date")} if auth else None,
            "authorization_sha256": sha256_file(authorization) if authorization else None,
            "approved_decision_records": spec.get("approved_decision_records") or {},
-           "frozen_tracking_sample": spec.get("frozen_tracking_sample") or {}}
+           "frozen_tracking_sample": spec.get("frozen_tracking_sample") or {},
+           "tracking_p5_rule": spec.get("tracking_p5_rule") or {}}
     problems = []
     cfg_paths = [str(Path(c).resolve()) for cs in spec["campaigns"].values()   # as the loop below resolves them
                  for c in cs["configs"].values()]
@@ -493,7 +494,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
                 problems.append(f"{p}: version dir {vdir} != {cr['version_dir']}")
             if stage == "digitization":
                 cr["n_runs"] = int(raw["job_config"]["n_runs"])
-                # seeding option B: the seeding settings are bound here and compared with each run's read-back
+                # v23 seed settings (per campaign): bound here and compared with each run's read-back
                 cr["stages"][stage]["seed_settings"] = seed_settings.frozen_settings(eff)
                 problems += seed_settings_problems(str(p), eff, (spec.get("required_seed_settings") or {}).get(cname))
             if stage == "pandora_reco":
@@ -549,6 +550,9 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
             problems.append(f"{cname}: verify.particles_contract missing (the verifier's truth contract)")
         if rec["require_tracking_bound"] and not (rec["frozen_tracking_sample"] or {}).get(cname):
             problems.append(f"{cname}: frozen_tracking_sample missing (P5 run list)")
+        if rec["require_tracking_bound"] and rec["tracking_p5_rule"].get(cname) not in P5_RULES:
+            problems.append(f"{cname}: tracking_p5_rule {rec['tracking_p5_rule'].get(cname)!r} is not one of {P5_RULES} "
+                            "(the verifier's P5 rule for this campaign)")
         cr["expected_units"] = {s: [units_of(cr, s)[0], units_of(cr, s)[-1], len(units_of(cr, s))] for s in STAGES}
         rec["campaigns"][cname] = cr
         if rec["require_tracking_bound"]:
@@ -1590,6 +1594,9 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
 
 
 TB_OBJECTS = ("particles", "tracker_simhits", "tracker_hits", "tracks")   # the per-run tables tracking-bound reads
+# P5 rules of the verifier (chunk_verify.FROZEN_TRACKING["rule"]): "production" = lower bound of the efficiency change
+# > -0.002 (PU0); "no_significant_loss" = 95% upper bound >= 0 in every conclusive bin (PU200, Daniel 2026-11-29)
+P5_RULES = ("production", "no_significant_loss")
 
 
 def tracking_reference_files(vdir: str, runs: list[int]) -> list[Path]:
@@ -1687,6 +1694,12 @@ def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
     n = ((res[0].get("info") or {}).get("n_conclusive_p5_bins") if res else None)
     if not isinstance(n, int) or n <= 0:
         probs.append(f"{n} conclusive P5 bins")
+    want_rule = (rec.get("tracking_p5_rule") or {}).get(cname)
+    got_rule = ((res[0].get("thresholds") or {}).get("rule") if res else None)
+    if want_rule not in P5_RULES:
+        probs.append(f"the launch record has no P5 rule for {cname} (tracking_p5_rule)")
+    elif got_rule != want_rule:
+        probs.append(f"P5 rule {got_rule!r} is not the frozen {want_rule!r}")
     probs += tracking_population_problems(rec, cname, meta)
     return probs
 

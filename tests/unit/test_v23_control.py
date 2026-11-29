@@ -619,13 +619,21 @@ def test_a_p5_and_decisions_bind(tmp_path, monkeypatch):
     # the populations are bound separately (test_p5_report_binds_reference_and_candidate)
     monkeypatch.setattr(vc, "tracking_population_problems", lambda *a, **k: [])
     rec = {"digest": "L" * 64, "verifier": {"digests": {"a.py": "1" * 64}},
-           "frozen_tracking_sample": {"full_pileup": [0, 50, 1562]}}
+           "frozen_tracking_sample": {"full_pileup": [0, 50, 1562]},
+           "tracking_p5_rule": {"full_pileup": "no_significant_loss", "hard_scatter": "production"}}
     tb = tmp_path / "tracking_bound.json"
     good = {"all_pass": True, "meta": {"campaign": "full_pileup", "runs": [0, 50, 1562], "launch_digest": "L" * 64,
                                         "verifier_sha256": {"a.py": "1" * 64}},
-            "results": [{"check": "production_tracking_bound", "pass": True, "info": {"n_conclusive_p5_bins": 7}}]}
+            "results": [{"check": "production_tracking_bound", "pass": True, "info": {"n_conclusive_p5_bins": 7},
+                         "thresholds": {"rule": "no_significant_loss"}}]}
     tb.write_text(json.dumps(good))
     assert vc.tracking_bound_problems(rec, "full_pileup", tb) == []
+    # r7: the report's P5 rule must be the campaign's frozen rule
+    other_rule = json.loads(json.dumps(good)); other_rule["results"][0]["thresholds"]["rule"] = "pilot"
+    tb.write_text(json.dumps(other_rule))
+    assert any("P5 rule" in x for x in vc.tracking_bound_problems(rec, "full_pileup", tb))
+    tb.write_text(json.dumps(good))
+    assert any("no P5 rule" in x for x in vc.tracking_bound_problems(dict(rec, tracking_p5_rule={}), "full_pileup", tb))
     # Codex: any JSON with all_pass true passed as P5 (e.g. a copied chunk report)
     tb.write_text(json.dumps({"all_pass": True, "meta": {"launch_digest": "L" * 64}, "results": [{"check": "links", "pass": True}]}))
     assert vc.tracking_bound_problems(rec, "full_pileup", tb)
@@ -841,7 +849,9 @@ def test_option_b_freeze_requires_explicit_seed_settings():
         assert vc.seed_settings_problems(camp, eff, want) == []
         no_key = {k: v for k, v in eff.items() if k != "seed_sigma_scattering"}
         assert any("explicit" in x for x in vc.seed_settings_problems(camp, no_key, want))
-        assert any("requires" in x for x in vc.seed_settings_problems(camp, eff | {"seed_sigma_scattering": 5}, want))
+        other = 7.5 if want["seed_sigma_scattering"] == 5 else 5     # the other campaign's value refuses
+        assert any("requires" in x for x in vc.seed_settings_problems(camp, eff | {"seed_sigma_scattering": other}, want))
+        assert any("requires" in x for x in vc.seed_settings_problems(camp, eff | {"num_seeds_per_spm": 5}, want))
         assert any("finite" in x for x in vc.seed_settings_problems(camp, eff | {"seed_sigma_scattering": float("nan")}, want))
         typo = no_key | {"seed_sigma_scatering": 7.5}
         assert any("look like" in x for x in vc.seed_settings_problems(camp, typo, want))

@@ -34,7 +34,7 @@ import traceback
 from utils.app_logging import setup_logging, TimingRecorder
 from utils.config import create_base_parser, load_config, hash_seed_string
 from utils.vertex_link_support import want_vertex_track_links
-from utils.seed_settings import resolve_sigma_scattering, readback_matches
+from utils.seed_settings import resolve_sigma_scattering, sigma_readback_matches
 from contextlib import contextmanager
 import math
 from acts.examples.edm4hep import (
@@ -97,7 +97,7 @@ def _add_seeding_v23(s, trackingGeometry, field, seed_bz_tesla, seed_min_pt_gev,
             collisionRegion=(-250 * u.mm, 250 * u.mm),
             z=(-2000 * u.mm, 2000 * u.mm),
             maxSeedsPerSpM=getattr(config, 'num_seeds_per_spm', 5),
-            # 5 up to v23 option A (and for every config without the key); v23 option B: 7.5
+            # 5 for every config without the key; v23: 7.5 (PU0) and 5 (PU200), explicit in both configs
             # (utils/seed_settings.py, validated finite and positive, read back below)
             sigmaScattering=seed_sigma_scattering,
             radLengthPerSeed=0.1,
@@ -545,7 +545,7 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
         # production value; config-driven for the v23 seeding studies only.
         seed_min_pt_gev = float(getattr(config, "seed_min_pt_gev", 0.5))
         # Seed-finder scattering tolerance: validated (number, finite, > 0; a look-alike key refuses), 5 when the
-        # config has no seed_sigma_scattering (historical configs), 7.5 in the v23 configs (option B).
+        # config has no seed_sigma_scattering (historical configs); v23 configs: 7.5 PU0, 5 PU200 (explicit).
         seed_sigma_scattering, seed_sigma_source = resolve_sigma_scattering(vars(config))
         logger.info(
             "Seeding: seed-finder bFieldInZ = %.4f T (%s); detector field Bz at "
@@ -617,7 +617,7 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
                 f"seed finder minPt read back as {readback['seed_finder_minPt_GeV']} GeV, configured {seed_min_pt_gev} GeV")
         if readback["seed_finder_maxSeedsPerSpM"] != int(getattr(config, "num_seeds_per_spm", 5)):
             raise RuntimeError("seed finder maxSeedsPerSpM read back differs from num_seeds_per_spm")
-        if not readback_matches(seed_sigma_scattering, readback["seed_finder_sigmaScattering"]):
+        if not sigma_readback_matches(seed_sigma_scattering, readback["seed_finder_sigmaScattering"]):
             raise RuntimeError(
                 f"seed finder sigmaScattering read back as {readback['seed_finder_sigmaScattering']}, "
                 f"configured {seed_sigma_scattering}")
