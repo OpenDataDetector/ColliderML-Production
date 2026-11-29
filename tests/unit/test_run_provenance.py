@@ -273,3 +273,34 @@ def test_parse_image_listing():
     assert rp.parse_image_listing(out, "localhost/other:1") is None
     dup = out + "localhost/colliderml/reco:20261106 sha256:" + "aa" * 32 + "\n"
     assert rp.parse_image_listing(dup, "localhost/colliderml/reco:20261106") is None, "ambiguous"
+
+
+def test_code_identity_before_promotion():
+    """Codex r6 finding 1: the candidate record must carry the approved, clean, pushed checkout."""
+    prov = {"require_pushed_commit": True, "require_approved_sha": True,
+            "approved_remote": "https://github.com/OpenDataDetector/ColliderML-Production", "approved_ref": "origin/release/v23"}
+    good = {"sha": "b" * 40, "dirty": False, "dirty_paths": [], "origin_url": "https://github.com/OpenDataDetector/ColliderML-Production.git",
+            "remote_branches_containing_head": ["origin/release/v23"]}
+    assert rp.code_identity_problems(prov, good, "b" * 40) == []
+    assert rp.code_identity_problems({}, None, None) == []
+    assert rp.code_identity_problems(prov, good, "c" * 40)
+    assert rp.code_identity_problems(prov, good, None)
+    assert rp.code_identity_problems(prov, None, "b" * 40)
+    # the r6 defect: the enclosing checkout's state (dirty, no remote branch)
+    enclosing = {"sha": "b" * 40, "dirty": True, "dirty_paths": ["?? x"], "origin_url": "", "remote_branches_containing_head": []}
+    assert rp.code_identity_problems(prov, enclosing, "b" * 40)
+    assert rp.code_identity_problems(prov, dict(good, remote_branches_containing_head=[]), "b" * 40)
+
+
+def test_run_stage_finds_the_worktree_root(tmp_path):
+    """Codex r6 finding 1: a worktree (.git FILE) is the root, not the enclosing checkout (.git directory)."""
+    import importlib
+    sys.path.insert(0, str(REPO / "scripts" / "cli"))
+    rs = importlib.import_module("run_stage")
+    outer = tmp_path / "outer"
+    (outer / ".git").mkdir(parents=True)
+    wt = outer / "r6" / "repo_B"
+    (wt / "scripts" / "cli").mkdir(parents=True)
+    (wt / ".git").write_text("gitdir: /somewhere/.git/worktrees/repo_B\n")
+    assert rs.get_git_root(wt / "scripts" / "cli" / "run_stage.py") == wt.resolve()
+    assert rs.get_git_root(outer / "r6") == outer.resolve()

@@ -615,7 +615,9 @@ def test_a_verification_report_must_match_the_frozen_contract(tmp_path, mini):
     assert any("resources" in x for x in vc.verification_report_problems(rec, cr, 1, no_res, {shard: "h" * 64}))
 
 
-def test_a_p5_and_decisions_bind(tmp_path):
+def test_a_p5_and_decisions_bind(tmp_path, monkeypatch):
+    # the populations are bound separately (test_p5_report_binds_reference_and_candidate)
+    monkeypatch.setattr(vc, "tracking_population_problems", lambda *a, **k: [])
     rec = {"digest": "L" * 64, "verifier": {"digests": {"a.py": "1" * 64}},
            "frozen_tracking_sample": {"full_pileup": [0, 50, 1562]}}
     tb = tmp_path / "tracking_bound.json"
@@ -847,3 +849,75 @@ def test_option_b_freeze_requires_explicit_seed_settings():
         assert any("missing from the spec" in x for x in vc.seed_settings_problems(camp, eff, None))
         loose = {k: v for k, v in want.items() if k != "seed_sigma_scattering"}
         assert any("explicit" in x for x in vc.seed_settings_problems(camp, eff, loose))
+
+
+def test_p5_report_binds_reference_and_candidate(mini, tmp_path):
+    """Codex r6 finding 2: a passing P5 report counts only for the frozen reference tables and the accepted candidate
+    tables of this campaign, with its run size and release extent."""
+    rec, cr, v = mini
+    runs = [0, 1]
+    rec["frozen_tracking_sample"] = {"full_pileup": runs}
+    ref = tmp_path / "v22"
+    for r in runs:
+        for obj in vc.TB_OBJECTS:
+            (ref / "runs" / str(r) / obj).mkdir(parents=True)
+            (ref / "runs" / str(r) / obj / f"{obj}.parquet").write_text(f"ref {obj} {r}")
+    tref, probs = vc.freeze_tracking_reference({"tracking_reference": {"full_pileup": str(ref)}}, "full_pileup", runs)
+    assert probs == []
+    rec["tracking_reference"] = {"full_pileup": tref}
+    assert vc.freeze_tracking_reference({}, "full_pileup", runs)[1]
+    assert vc.freeze_tracking_reference({"tracking_reference": {"full_pileup": str(ref)}}, "full_pileup", [0, 1, 2])[1]
+    for r in runs:
+        rd = v / "runs" / str(r)
+        outs = []
+        for obj in vc.TB_OBJECTS:
+            (rd / obj).mkdir(exist_ok=True)
+            (rd / obj / f"{obj}.parquet").write_text(f"cand {obj} {r}")
+            outs.append(_out(rd, f"{obj}/{obj}.parquet"))
+        _rec_file(rd / "provenance", "digitization", 1, inputs=[_out(rd, "edm4hep.root")], outputs=outs)
+
+    def meta(refdir=ref, cand=v, run_size=4, extra=None):
+        h = {str(f): rp.sha256_file(f) for f in vc.tracking_reference_files(str(refdir), runs)}
+        h.update({str(f): rp.sha256_file(f) for f in vc.tracking_reference_files(str(cand), runs)})
+        h.update(extra or {})
+        return {"ref_version_dir": str(refdir), "cand_version_dir": str(cand), "inputs_sha256": h,
+                "cmd": {"run_size": run_size, "release_events": None}}
+    assert vc.tracking_population_problems(rec, "full_pileup", meta()) == []
+    # ctl compared with itself (or any other pair) cannot stand in for this launch
+    assert any("reference" in x for x in vc.tracking_population_problems(rec, "full_pileup", meta(refdir=v)))
+    assert any("candidate" in x for x in vc.tracking_population_problems(rec, "full_pileup", meta(cand=ref)))
+    assert any("run size" in x for x in vc.tracking_population_problems(rec, "full_pileup", meta(run_size=64)))
+    m = meta(); k = next(x for x in m["inputs_sha256"] if x.startswith(str(v))); m["inputs_sha256"][k] = "0" * 64
+    assert any("accepted digitization" in x for x in vc.tracking_population_problems(rec, "full_pileup", m))
+    m = meta(); k = next(x for x in m["inputs_sha256"] if x.startswith(str(ref))); m["inputs_sha256"][k] = "0" * 64
+    assert any("frozen tracking_reference" in x for x in vc.tracking_population_problems(rec, "full_pileup", m))
+    # a changed candidate table after acceptance: the record's sha256 no longer matches the report's
+    (v / "runs" / "1" / "tracks" / "tracks.parquet").write_text("changed")
+    assert vc.tracking_population_problems(rec, "full_pileup", meta())
+
+
+def test_authorization_names_the_spec(tmp_path):
+    """Codex r6 finding 3: an authorized freeze uses exactly the spec the authorization names, tracked in the repo."""
+    spec = tmp_path / "spec.yaml"
+    spec.write_text("campaigns: {}\n")
+    cfg = tmp_path / "c.yaml"
+    cfg.write_text("x: 1\n")
+    tracked = lambda p: True
+    info, probs = vc.spec_binding_problems({}, str(spec), [str(cfg)], tracked=tracked)
+    assert probs == [] and info["sha256"] == rp.sha256_file(spec)          # rehearsal: recorded, nothing required
+    auth = {"launch_spec": {"path": str(spec), "sha256": rp.sha256_file(spec)}}
+    assert vc.spec_binding_problems(auth, str(spec), [str(cfg)], tracked=tracked)[1] == []
+    assert any("launch_spec" in x for x in vc.spec_binding_problems({"approved_sha": "a" * 40}, str(spec), [], tracked=tracked)[1])
+    other = tmp_path / "other.yaml"
+    other.write_text("campaigns: {}\n# sigma 5\n")
+    assert any("names spec" in x for x in vc.spec_binding_problems(auth, str(other), [], tracked=tracked)[1])
+    spec.write_text("campaigns: {}\n# edited\n")
+    assert any("sha256" in x for x in vc.spec_binding_problems(auth, str(spec), [], tracked=tracked)[1])
+    auth["launch_spec"]["sha256"] = rp.sha256_file(spec)
+    assert any("tracked spec" in x for x in vc.spec_binding_problems(auth, str(spec), [], tracked=lambda p: False)[1])
+    assert any("tracked stage configs" in x for x in
+               vc.spec_binding_problems(auth, str(spec), [str(cfg)], tracked=lambda p: p == os.path.realpath(spec))[1])
+    # the real tracked spec and configs of this repository pass the tracked test
+    real = REPO / "configs_production" / "v23_launch_spec.yaml"
+    assert vc.tracked_in_repo(real)
+    assert not vc.tracked_in_repo(spec)

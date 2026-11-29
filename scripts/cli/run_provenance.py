@@ -72,6 +72,26 @@ def git_state(repo) -> dict:
     }
 
 
+def code_identity_problems(prov: dict, git: dict | None, approved_sha: str | None) -> list:
+    """The record's git state under the config's provenance rules: clean and pushed to the approved remote/ref
+    (require_pushed_commit) and HEAD == the launcher's approved SHA (require_approved_sha). Empty when neither rule is
+    set. Applied to the candidate record before promotion, so a stage run from another checkout is never promoted."""
+    if not (prov.get("require_pushed_commit") or prov.get("require_approved_sha")):
+        return []
+    if not git or not git.get("sha"):
+        return ["code identity: no git state in the record"]
+    if prov.get("require_approved_sha"):
+        if not approved_sha:
+            return ["code identity: COLLIDERML_APPROVED_SHA unset"]
+        if git.get("sha") != approved_sha:
+            return [f"code identity: record HEAD {git.get('sha', '')[:10]} != approved {approved_sha[:10]}"]
+    if prov.get("require_pushed_commit"):
+        err = pushed_commit_error(git, None, prov.get("approved_remote"), prov.get("approved_ref"))
+        if err:
+            return [f"code identity: {err}"]
+    return []
+
+
 def _norm_url(u: str) -> str:
     """https://github.com/Org/Repo(.git)(/) and git@github.com:Org/Repo.git -> github.com/org/repo"""
     u = u.strip().rstrip("/").lower()

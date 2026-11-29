@@ -134,6 +134,19 @@ def run_pandora_reco(input_file, output_dir, config, logger):
         env["K4ODD_MAX_TRACK_SIGMA_POVERP"] = str(getattr(config, "max_track_sigma_pop", 999))
     if pandora_settings:
         env["K4ODD_PANDORA_SETTINGS"] = str(pandora_settings)
+    # Calorimeter reproducibility (Daniel 2026-11-29, v23): DDCaloDigi draws its Gaussians through CLHEP's static
+    # RandGauss, whose cached spare value is thread-local state shared by every engine, so with several events per
+    # k4run process an event's HCAL response depends on the events before it (key4hep/k4GaudiPandora issue). The
+    # published image resets that cache at the start of each event when K4ODD_RESET_RANDGAUSS_PER_EVENT is SET: the
+    # image tests presence only, so any value (also "0") enables it. Config key reset_randgauss_per_event (bool):
+    # true sets the variable to "1"; false or absent removes it from the k4run environment (no leak from the host).
+    reset_rg = getattr(config, "reset_randgauss_per_event", False)
+    if not isinstance(reset_rg, bool):
+        raise ValueError(f"reset_randgauss_per_event must be true or false, got {reset_rg!r}")
+    if reset_rg:
+        env["K4ODD_RESET_RANDGAUSS_PER_EVENT"] = "1"
+    else:
+        env.pop("K4ODD_RESET_RANDGAUSS_PER_EVENT", None)
     if getattr(config, "preload_jemalloc", False):
         # jemalloc in k4run only: ~14% faster at PU200 with bit-identical output (2026-11-03).
         jemalloc = Path("/opt/libjemalloc.so.2")
@@ -147,6 +160,7 @@ def run_pandora_reco(input_file, output_dir, config, logger):
     logger.info(f"  Events:   {events if events and int(events) > 0 else 'all'}")
     logger.info(f"  Tracks:   {track_collection} ({'charged PF' if charged else 'calo-only'})")
     logger.info(f"  Settings: {pandora_settings or 'ODDreconstruction.py default'}")
+    logger.info(f"  K4ODD_RESET_RANDGAUSS_PER_EVENT: {env.get('K4ODD_RESET_RANDGAUSS_PER_EVENT', 'unset')}")
     if not env.get("PANDORA_STACK_PREFIX"):
         logger.warning("PANDORA_STACK_PREFIX not set: running on the STOCK cvmfs Pandora "
                        "(correct physics, but ~5.7x slower at mu=200 than the pinned stack)")
@@ -210,7 +224,9 @@ def run_pandora_reco(input_file, output_dir, config, logger):
 
     def write_slice_record(status):
         import json
-        rec = {"input_file": str(input_file), "n_input_entries": n_input, "n_events": n_events,
+        rec = {"reset_randgauss_per_event": reset_rg,
+               "k4run_env_K4ODD_RESET_RANDGAUSS_PER_EVENT": env.get("K4ODD_RESET_RANDGAUSS_PER_EVENT"),
+               "input_file": str(input_file), "n_input_entries": n_input, "n_events": n_events,
                "n_slices": n_proc, "resources": resources, "status": status, "slices": slice_log}
         tmp = output_dir / ".pandora_slices.json.tmp"
         tmp.write_text(json.dumps(rec, indent=1) + "\n")

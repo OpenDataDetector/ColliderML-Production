@@ -23,15 +23,10 @@ CONFIG_FILE_NAME = "expanded_config.yaml"
 GIT_COMMIT_SUCCESS_FILE = ".git_commit_success"
 
 def get_git_root(start_path):
-    """Traverse up to find the .git directory."""
-    current_path = Path(start_path).resolve()
-    while current_path != current_path.parent:
-        if (current_path / ".git").is_dir():
-            return current_path
-        current_path = current_path.parent
-    if (current_path / ".git").is_dir(): # Check root directory
-        return current_path
-    return None
+    """The checkout this file belongs to. A git worktree has a `.git` FILE, so `.git` is accepted as a file or a
+    directory (cli_utils.get_git_root, the lookup provenance_preflight uses). With is_dir() only, a worktree resolved to
+    the enclosing checkout and the attempt records named its commit (Codex r6 review, finding 1)."""
+    return cli_utils.get_git_root(start_path)
 
 def get_software_version_dir(config):
     """Constructs the path to the specific version directory for software snapshot."""
@@ -410,6 +405,9 @@ def run_interactive(config, config_path_arg, stage_script_path, run_id=None):
                     t_end=time.time(), repo=cli_utils_git_root(), base=work_n, container=container0,
                     env_setup_path=Path(__file__).resolve().parent / "env_setup.yaml")
                 pre_problems = run_provenance.record_problems(pre)
+                # the code identity of the record must be the one the preflight approved, before anything is promoted
+                pre_problems += run_provenance.code_identity_problems(
+                    prov, pre.get("git"), os.environ.get("COLLIDERML_APPROVED_SHA"))
                 if pre_problems:
                     logger.error(f"candidate outputs incomplete, nothing promoted: {pre_problems}")
                     stage_exit_code = 4

@@ -34,6 +34,9 @@ track_collection: ActsTracks   # charged PF
 max_track_sigma_pop: 999       # masks the inflated ACTS omega covariance (roadmap A7)
 preload_jemalloc: true        # ~14% faster at PU200, identical output (needs image 20261103b or later)
 work_root: /pscratch/sd/d/danieltm/colliderml_pandora_work   # per-slice work dirs off CFS (inodes)
+reset_randgauss_per_event: true   # Daniel 2026-11-29: k4run gets K4ODD_RESET_RANDGAUSS_PER_EVENT=1, so each
+                                  # event's calo response is independent of its predecessors (the image
+                                  # tests the variable's presence only; testbed/v23_plan/r6)
 
 provenance:
   record: true

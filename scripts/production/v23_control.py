@@ -267,6 +267,43 @@ def load_authorization(path: str | None) -> tuple[dict, list[str]]:
     return auth, probs
 
 
+def tracked_in_repo(path) -> bool:
+    """A file of this checkout that git tracks (with the clean-tree check of freeze: its content is the commit's)."""
+    real = Path(os.path.realpath(path))
+    if not real.is_relative_to(REPO):
+        return False
+    r = subprocess.run(["git", "-C", str(REPO), "ls-files", "--error-unmatch", str(real.relative_to(REPO))],
+                       capture_output=True, text=True)
+    return r.returncode == 0
+
+
+def spec_binding_problems(auth: dict, spec_path: str, config_paths: list, tracked=tracked_in_repo) -> tuple[dict, list[str]]:
+    """The spec freeze uses, bound to the authorization (Codex r6 review, finding 3). Always recorded (path, sha256,
+    tracked). With an authorization (production): it must name the spec as {"launch_spec": {"path", "sha256"}} (path
+    relative to the repository or absolute), the spec given to freeze must be that file with that sha256, and the spec
+    and every stage config it names must be tracked files of the approved checkout. Without an authorization
+    (rehearsal) nothing is required beyond the record."""
+    real = os.path.realpath(spec_path)
+    info = {"path": real, "sha256": sha256_file(real), "tracked": bool(tracked(real))}
+    if not auth:
+        return info, []
+    probs = []
+    want = auth.get("launch_spec") or {}
+    if not want.get("path") or not want.get("sha256"):
+        return info, ["authorization: launch_spec {path, sha256} missing (the spec this authorization is for)"]
+    wp = want["path"] if os.path.isabs(want["path"]) else str(REPO / want["path"])
+    if os.path.realpath(wp) != real:
+        probs.append(f"authorization names spec {want['path']}, freeze was given {spec_path}")
+    if want["sha256"] != info["sha256"]:
+        probs.append("authorization: launch_spec sha256 differs from the spec given to freeze")
+    if not info["tracked"]:
+        probs.append(f"an authorized freeze needs the tracked spec of the approved commit, not {spec_path}")
+    for c in config_paths:
+        if not tracked(c):
+            probs.append(f"an authorized freeze needs tracked stage configs, not {c}")
+    return info, probs
+
+
 # ------------------------------------------------------------------------------------------------ freeze
 def _effective_config(path: Path) -> dict:
     import cli_utils
@@ -327,6 +364,36 @@ def _carried(cr: dict, objects: list[str]) -> dict:
     return out
 
 
+CALO_RESET_KEY = "reset_randgauss_per_event"   # Pandora: K4ODD_RESET_RANDGAUSS_PER_EVENT in the k4run environment
+
+
+def pandora_settings_problems(name: str, eff: dict, want: dict | None) -> list[str]:
+    """Calorimeter reset switch at freeze: the Pandora config's reset_randgauss_per_event is a bool equal to the spec's
+    required_pandora_settings (Daniel 2026-11-29: true for both campaigns)."""
+    if want is None:
+        return [f"{name}: required_pandora_settings missing from the spec"]
+    v = eff.get(CALO_RESET_KEY)
+    if CALO_RESET_KEY not in want:
+        return [f"{name}: the spec's required_pandora_settings lacks {CALO_RESET_KEY}"]
+    if not isinstance(v, bool) or v != want[CALO_RESET_KEY]:
+        return [f"{name}: {CALO_RESET_KEY} = {v!r}, the spec requires {want[CALO_RESET_KEY]!r}"]
+    return []
+
+
+def pandora_record_problems(frozen: bool | None, container_record: dict | None) -> list[str]:
+    """A Pandora unit's pandora_slices.json must report the frozen switch and the k4run environment it implies."""
+    if frozen is None:
+        return []
+    cr = container_record or {}
+    probs = []
+    if cr.get(CALO_RESET_KEY) is not frozen:
+        probs.append(f"pandora_slices.json {CALO_RESET_KEY} = {cr.get(CALO_RESET_KEY)!r}, frozen {frozen!r}")
+    envv = cr.get("k4run_env_K4ODD_RESET_RANDGAUSS_PER_EVENT")
+    if (envv == "1") != frozen or (not frozen and envv is not None):
+        probs.append(f"k4run K4ODD_RESET_RANDGAUSS_PER_EVENT = {envv!r} does not match the frozen switch {frozen!r}")
+    return probs
+
+
 def seed_settings_problems(name: str, eff: dict, want: dict | None) -> list[str]:
     """Seeding option B at freeze: the tracking config's seeding settings equal the spec's required_seed_settings,
     seed_sigma_scattering is explicit in both and valid (finite, positive; no look-alike key)."""
@@ -383,6 +450,10 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
            "approved_decision_records": spec.get("approved_decision_records") or {},
            "frozen_tracking_sample": spec.get("frozen_tracking_sample") or {}}
     problems = []
+    cfg_paths = [str(Path(c).resolve()) for cs in spec["campaigns"].values()   # as the loop below resolves them
+                 for c in cs["configs"].values()]
+    rec["launch_spec"], sprobs = spec_binding_problems(auth, spec_path, cfg_paths)
+    problems += sprobs
     import math
     for cname in spec["campaigns"]:
         rates = (spec.get("rates_node_hours_per_unit") or {}).get(cname) or {}
@@ -425,6 +496,9 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
                 # seeding option B: the seeding settings are bound here and compared with each run's read-back
                 cr["stages"][stage]["seed_settings"] = seed_settings.frozen_settings(eff)
                 problems += seed_settings_problems(str(p), eff, (spec.get("required_seed_settings") or {}).get(cname))
+            if stage == "pandora_reco":
+                cr["stages"][stage][CALO_RESET_KEY] = eff.get(CALO_RESET_KEY)
+                problems += pandora_settings_problems(str(p), eff, (spec.get("required_pandora_settings") or {}).get(cname))
             if stage == "package_parquet":
                 cr["run_size"] = int(raw["run_size"])
                 cr["chunk_size"] = int(raw["chunk_size"])
@@ -477,6 +551,10 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
             problems.append(f"{cname}: frozen_tracking_sample missing (P5 run list)")
         cr["expected_units"] = {s: [units_of(cr, s)[0], units_of(cr, s)[-1], len(units_of(cr, s))] for s in STAGES}
         rec["campaigns"][cname] = cr
+        if rec["require_tracking_bound"]:
+            tref, tprobs2 = freeze_tracking_reference(spec, cname, (rec["frozen_tracking_sample"] or {}).get(cname) or [])
+            problems += tprobs2
+            rec.setdefault("tracking_reference", {})[cname] = tref
     if problems:
         print("\n".join(problems))
         print(f"freeze: {len(problems)} problem(s); nothing written")
@@ -556,6 +634,8 @@ def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
         if stage == "digitization" and fz.get("seed_settings"):
             # the values the constructed seed finder reported (digi_provenance.json), not the config file
             bad += seed_settings.readback_problems(fz["seed_settings"], last.get("container_record"))
+        if stage == "pandora_reco" and CALO_RESET_KEY in fz:
+            bad += pandora_record_problems(fz[CALO_RESET_KEY], last.get("container_record"))
         st["state"] = "accepted" if not bad else "mismatch"
         if bad:
             st["why"] = bad
@@ -1509,6 +1589,76 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
     return probs, {"files": files, "sha": sha, "produced": produced, "ver": ver, "dec": dec, "meta_files": meta_files}
 
 
+TB_OBJECTS = ("particles", "tracker_simhits", "tracker_hits", "tracks")   # the per-run tables tracking-bound reads
+
+
+def tracking_reference_files(vdir: str, runs: list[int]) -> list[Path]:
+    """The per-run tables of the P5 population in a version dir (the files the verifier hashes)."""
+    out = []
+    for r in runs:
+        for obj in TB_OBJECTS:
+            out += sorted(Path(vdir, "runs", str(r), obj).glob("*.parquet"))
+    return out
+
+
+def freeze_tracking_reference(spec: dict, cname: str, runs: list[int], hash_files: bool = True) -> tuple[dict | None, list[str]]:
+    """P5 reference population (v22) of a campaign: its directory and the sha256 of every per-run table of the frozen
+    sample, recorded at freeze so the release gate can bind the reference the P5 report compared against."""
+    ref = (spec.get("tracking_reference") or {}).get(cname)
+    if not ref:
+        return None, [f"{cname}: tracking_reference missing from the spec (the P5 reference version dir)"]
+    files = tracking_reference_files(ref, runs)
+    if len(files) != len(TB_OBJECTS) * len(runs):
+        return None, [f"{cname}: tracking_reference {ref}: {len(files)} tables for {len(runs)} runs, expected "
+                      f"{len(TB_OBJECTS) * len(runs)}"]
+    return {"version_dir": os.path.realpath(ref),
+            "inputs_sha256": {str(f): (sha256_file(f) if hash_files else None) for f in files}}, []
+
+
+def tracking_population_problems(rec: dict, cname: str, meta: dict, jobs=None) -> list[str]:
+    """The populations a P5 report compared: the reference must be the frozen tracking_reference (directory and every
+    table's sha256), the candidate the campaign's version dir with every table equal to the ACCEPTED digitization
+    output of its run, the run size and release extent the campaign's (Codex r6 review, finding 2)."""
+    probs = []
+    cr = camp(rec, cname)
+    fref = (rec.get("tracking_reference") or {}).get(cname)
+    runs = (rec.get("frozen_tracking_sample") or {}).get(cname) or []
+    if not fref:
+        return ["the launch record has no tracking_reference for this campaign"]
+    if os.path.realpath(str(meta.get("ref_version_dir"))) != fref["version_dir"]:
+        probs.append(f"reference {meta.get('ref_version_dir')} is not the frozen {fref['version_dir']}")
+    if os.path.realpath(str(meta.get("cand_version_dir"))) != os.path.realpath(cr["version_dir"]):
+        probs.append(f"candidate {meta.get('cand_version_dir')} is not the campaign version dir {cr['version_dir']}")
+    cmd = meta.get("cmd") or {}
+    if cmd.get("run_size") != cr.get("run_size"):
+        probs.append(f"run size {cmd.get('run_size')} != {cr.get('run_size')}")
+    rel = cmd.get("release_events")
+    if rel is not None and rel != cr.get("release_events"):
+        probs.append(f"release extent {rel} != {cr.get('release_events')}")
+    got = meta.get("inputs_sha256") or {}
+    ref_dir, cand_dir = str(meta.get("ref_version_dir")), str(meta.get("cand_version_dir"))
+    ref_got = {k: v for k, v in got.items() if k.startswith(ref_dir.rstrip("/") + "/")}
+    cand_got = {k: v for k, v in got.items() if k.startswith(cand_dir.rstrip("/") + "/")}
+    if len(ref_got) + len(cand_got) != len(got):
+        probs.append("inputs outside the reference and candidate dirs")
+    want_ref = {os.path.realpath(k): v for k, v in (fref.get("inputs_sha256") or {}).items()}
+    if {os.path.realpath(k): v for k, v in ref_got.items()} != want_ref:
+        probs.append("reference tables differ from the frozen tracking_reference (set or sha256)")
+    want_cand = {}
+    for r in runs:
+        st = unit_state(rec, cr, "digitization", int(r), jobs)
+        if st["state"] != "accepted":
+            probs.append(f"candidate run {r}: digitization not accepted ({st['state']})")
+            continue
+        base = Path(cr["version_dir"]) / "runs" / str(r)
+        for e in st["rec"].get("outputs") or []:
+            if str(e.get("path", "")).split("/")[0] in TB_OBJECTS and str(e.get("path", "")).endswith(".parquet"):
+                want_cand[os.path.realpath(base / e["path"])] = e.get("sha256")
+    if {os.path.realpath(k): v for k, v in cand_got.items()} != want_cand:
+        probs.append("candidate tables differ from the accepted digitization outputs (set or sha256)")
+    return probs
+
+
 def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
     """P5 binds only as the verifier's production_tracking_bound result for THIS campaign, the frozen run list and
     this launch record, passing, with at least one conclusive bin (Codex re-review finding 1/3)."""
@@ -1537,6 +1687,7 @@ def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
     n = ((res[0].get("info") or {}).get("n_conclusive_p5_bins") if res else None)
     if not isinstance(n, int) or n <= 0:
         probs.append(f"{n} conclusive P5 bins")
+    probs += tracking_population_problems(rec, cname, meta)
     return probs
 
 

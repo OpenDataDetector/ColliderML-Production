@@ -12,6 +12,7 @@ v23 = v22 rerun from the tracking stage with (Daniel, 2026-11-21):
   * a provenance record per run and stage, commit must be on a pushed branch,
     .git_commit_success written by the packaging stage only;
   * Pandora in the published optimised reco image colliderml-reco:20261127 (Daniel 2026-11-27);
+  * the per-event reset of the CLHEP RandGauss cache in DDCaloDigi (reset_randgauss_per_event, Daniel 2026-11-29);
   * all outputs under data/ColliderML/staging/simulation (VERIFICATION_PLAN_v3_1 II.0);
     publication is a later, separate rename.
 Job sizing, images, events, threads and every other physics setting are copied from the parent.
@@ -164,6 +165,12 @@ def build(src, dst, kind, base):
     if kind == "pandora":
         t = sub_once(r'^(\s*)container: "localhost/colliderml/reco:20261106"$', lambda m: f'{m.group(1)}container: "{PANDORA_IMAGE}"', t, dst)
         t = sub_once(r'^\s*container_tarball: ".*colliderml_reco_20261106.tar"\n', '', t, dst)   # no archive of this build
+        if re.search(r"^reset_randgauss_per_event:", t, re.M):
+            sys.exit(f"{dst}: reset_randgauss_per_event already present")
+        t = t.rstrip("\n") + (
+            "\nreset_randgauss_per_event: true   # Daniel 2026-11-29: k4run gets K4ODD_RESET_RANDGAUSS_PER_EVENT=1, so each\n"
+            "                                  # event's calo response is independent of its predecessors (the image\n"
+            "                                  # tests the variable's presence only; testbed/v23_plan/r6)\n")
     for key in ("output_base_dir", "input_base_dir"):
         t = re.sub(rf'^(\s*){key}: "(?:{re.escape(ST)}|{re.escape(PUB)})".*$',
                    lambda m: f'{m.group(1)}{key}: "{base}"', t, flags=re.M)
