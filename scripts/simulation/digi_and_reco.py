@@ -34,6 +34,7 @@ import traceback
 from utils.app_logging import setup_logging, TimingRecorder
 from utils.config import create_base_parser, load_config, hash_seed_string
 from utils.vertex_link_support import want_vertex_track_links
+from utils.seed_settings import resolve_sigma_scattering, readback_matches
 from contextlib import contextmanager
 import math
 from acts.examples.edm4hep import (
@@ -77,8 +78,8 @@ def _field_bz_tesla(field):
 
 
 def _add_seeding_v23(s, trackingGeometry, field, seed_bz_tesla, seed_min_pt_gev,
-                     config, oddSeedingSel, seeds_root_dir):
-    """GridTriplet seeding as in production, with the seed-finder field and minPt explicit."""
+                     config, oddSeedingSel, seeds_root_dir, seed_sigma_scattering):
+    """GridTriplet seeding as in production, with the seed-finder field, minPt and sigmaScattering explicit."""
     addSeeding(
         s,
         trackingGeometry,
@@ -96,7 +97,9 @@ def _add_seeding_v23(s, trackingGeometry, field, seed_bz_tesla, seed_min_pt_gev,
             collisionRegion=(-250 * u.mm, 250 * u.mm),
             z=(-2000 * u.mm, 2000 * u.mm),
             maxSeedsPerSpM=getattr(config, 'num_seeds_per_spm', 5),
-            sigmaScattering=5,
+            # 5 up to v23 option A (and for every config without the key); v23 option B: 7.5
+            # (utils/seed_settings.py, validated finite and positive, read back below)
+            sigmaScattering=seed_sigma_scattering,
             radLengthPerSeed=0.1,
             minPt=seed_min_pt_gev * u.GeV,
             # Seed acceptance in transverse impact parameter. 3 mm is the
@@ -541,15 +544,22 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
         # Seed-finder pT cut (in the seed finder's own field). 0.5 GeV is the
         # production value; config-driven for the v23 seeding studies only.
         seed_min_pt_gev = float(getattr(config, "seed_min_pt_gev", 0.5))
+        # Seed-finder scattering tolerance: validated (number, finite, > 0; a look-alike key refuses), 5 when the
+        # config has no seed_sigma_scattering (historical configs), 7.5 in the v23 configs (option B).
+        seed_sigma_scattering, seed_sigma_source = resolve_sigma_scattering(vars(config))
         logger.info(
             "Seeding: seed-finder bFieldInZ = %.4f T (%s); detector field Bz at "
-            "origin = %s T; seed minPt = %.3f GeV; maxSeedsPerSpM = %d",
+            "origin = %s T; seed minPt = %.3f GeV; maxSeedsPerSpM = %d; sigmaScattering = %g (%s)",
             seed_bz_tesla,
             seed_bz_source,
             "n/a" if detector_bz_tesla is None else f"{detector_bz_tesla:.4f}",
             seed_min_pt_gev,
             int(getattr(config, "num_seeds_per_spm", 5)),
+            seed_sigma_scattering,
+            seed_sigma_source,
         )
+        if seed_sigma_source.startswith("no "):
+            logger.warning("Seeding: %s", seed_sigma_source)
         if detector_bz_tesla is not None and abs(seed_bz_tesla - detector_bz_tesla) > 0.01 * abs(detector_bz_tesla):
             logger.warning(
                 "Seeding: seed-finder field %.4f T differs from the detector field "
@@ -574,7 +584,7 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
         try:
             _add_seeding_v23(
                 s, trackingGeometry, field, seed_bz_tesla, seed_min_pt_gev,
-                config, oddSeedingSel, seeds_root_dir,
+                config, oddSeedingSel, seeds_root_dir, seed_sigma_scattering,
             )
         finally:
             acts.examples.GridTripletSeedingAlgorithm = _orig_grid
@@ -584,11 +594,15 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
         readback["seed_finder_bFieldInZ_T"] = float(_sc.bFieldInZ / u.T)
         readback["seed_finder_minPt_GeV"] = float(_sc.minPt / u.GeV)
         readback["seed_finder_maxSeedsPerSpM"] = int(_sc.maxSeedsPerSpM)
+        readback["seed_finder_sigmaScattering"] = float(_sc.sigmaScattering)
+        readback["seed_sigma_scattering_configured"] = seed_sigma_scattering
+        readback["seed_sigma_scattering_source"] = seed_sigma_source
         readback["detector_Bz_origin_T"] = detector_bz_tesla
         readback["seed_field_source"] = seed_bz_source
         logger.info(
-            "Seeding read-back: GridTripletSeedingAlgorithm bFieldInZ = %.6f T, minPt = %.4f GeV",
+            "Seeding read-back: GridTripletSeedingAlgorithm bFieldInZ = %.6f T, minPt = %.4f GeV, sigmaScattering = %g",
             readback["seed_finder_bFieldInZ_T"], readback["seed_finder_minPt_GeV"],
+            readback["seed_finder_sigmaScattering"],
         )
         if not all(math.isfinite(readback[k]) for k in ("seed_finder_bFieldInZ_T", "seed_finder_minPt_GeV")):
             raise RuntimeError(f"non-finite seeding read-back: {readback}")
@@ -603,6 +617,10 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
                 f"seed finder minPt read back as {readback['seed_finder_minPt_GeV']} GeV, configured {seed_min_pt_gev} GeV")
         if readback["seed_finder_maxSeedsPerSpM"] != int(getattr(config, "num_seeds_per_spm", 5)):
             raise RuntimeError("seed finder maxSeedsPerSpM read back differs from num_seeds_per_spm")
+        if not readback_matches(seed_sigma_scattering, readback["seed_finder_sigmaScattering"]):
+            raise RuntimeError(
+                f"seed finder sigmaScattering read back as {readback['seed_finder_sigmaScattering']}, "
+                f"configured {seed_sigma_scattering}")
 
         # Shared by the CKF and (optionally) the truth-found track collection, so
         # the two have identical acceptance and any difference between them is

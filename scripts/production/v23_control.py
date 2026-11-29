@@ -52,6 +52,19 @@ sys.path.insert(0, str(REPO / "scripts" / "cli"))
 import attempt_isolation  # noqa: E402
 import run_provenance as rp  # noqa: E402
 
+
+def _load_seed_settings():
+    # by path: scripts/simulation/utils and scripts/postprocessing/utils are both packages called "utils"
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "v23_seed_settings", REPO / "scripts" / "simulation" / "utils" / "seed_settings.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+seed_settings = _load_seed_settings()
+
 SCHEMA = "colliderml.v23.launch/1"
 STAGES = ["digitization", "pandora_reco", "reco_tables", "package_parquet"]
 RUN_STAGES = STAGES[:3]
@@ -314,6 +327,25 @@ def _carried(cr: dict, objects: list[str]) -> dict:
     return out
 
 
+def seed_settings_problems(name: str, eff: dict, want: dict | None) -> list[str]:
+    """Seeding option B at freeze: the tracking config's seeding settings equal the spec's required_seed_settings,
+    seed_sigma_scattering is explicit in both and valid (finite, positive; no look-alike key)."""
+    probs = []
+    ss = seed_settings.frozen_settings(eff)
+    try:
+        seed_settings.resolve_sigma_scattering(eff)
+    except seed_settings.SeedSettingsError as e:
+        probs.append(f"{name}: {e}")
+    if want is None:
+        return probs + [f"{name}: required_seed_settings missing from the spec"]
+    for k in seed_settings.CONFIG_KEYS:
+        if k in want and ss.get(k) != want[k]:
+            probs.append(f"{name}: {k} = {ss.get(k)!r}, the spec requires {want[k]!r}")
+    if seed_settings.KEY not in want or ss.get(seed_settings.KEY) is None:
+        probs.append(f"{name}: {seed_settings.KEY} must be explicit in the config and the spec")
+    return probs
+
+
 def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
     """authorization: a JSON file outside the repo {"approved_sha", "authorized_by", "date", "decision_records":
     {path: sha256}} (the lead's authorization); it takes precedence over the spec, so the tracked spec is never
@@ -390,6 +422,9 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
                 problems.append(f"{p}: version dir {vdir} != {cr['version_dir']}")
             if stage == "digitization":
                 cr["n_runs"] = int(raw["job_config"]["n_runs"])
+                # seeding option B: the seeding settings are bound here and compared with each run's read-back
+                cr["stages"][stage]["seed_settings"] = seed_settings.frozen_settings(eff)
+                problems += seed_settings_problems(str(p), eff, (spec.get("required_seed_settings") or {}).get(cname))
             if stage == "package_parquet":
                 cr["run_size"] = int(raw["run_size"])
                 cr["chunk_size"] = int(raw["chunk_size"])
@@ -518,6 +553,9 @@ def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
         im = rec["images"].get(fz["container"], {})
         if last.get("image_id") != im.get("id"):
             bad.append(f"image {last.get('image_id')} is not the frozen {im.get('id')}")
+        if stage == "digitization" and fz.get("seed_settings"):
+            # the values the constructed seed finder reported (digi_provenance.json), not the config file
+            bad += seed_settings.readback_problems(fz["seed_settings"], last.get("container_record"))
         st["state"] = "accepted" if not bad else "mismatch"
         if bad:
             st["why"] = bad

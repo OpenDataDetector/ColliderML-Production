@@ -807,3 +807,43 @@ def test_finalizer_admits_only_the_record_s_packaging_reuse(tmp_path):
     rec2["digest"] = vc.record_digest({k: v for k, v in rec2.items() if k != "digest"})
     p.write_text(json.dumps(rec2))
     assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p))) == ["a" * 40]
+
+
+def test_option_b_seed_readback_is_bound(mini):
+    """A digitization unit is accepted only if the seed finder it constructed reported the frozen settings."""
+    rec, cr, v = mini
+    cr["stages"]["digitization"]["seed_settings"] = {
+        "seeding_bfield_tesla": 3.0, "seed_min_pt_gev": 0.65, "seed_sigma_scattering": 7.5,
+        "seeding_require_detector_match": True, "num_seeds_per_spm": None}
+    rd = v / "runs" / "0"
+    (rd / "tracks").mkdir(exist_ok=True)
+    (rd / "tracks" / "t.parquet").write_text("tracks 0")
+    rb = {"seed_finder_bFieldInZ_T": 3.0, "seed_finder_minPt_GeV": 0.6499999761581421, "seed_finder_sigmaScattering": 7.5}
+    kw = dict(inputs=[_out(rd, "edm4hep.root")], outputs=[_out(rd, "tracks/t.parquet")])
+    _rec_file(rd / "provenance", "digitization", 1, container_record=rb, **kw)
+    assert vc.unit_state(rec, cr, "digitization", 0, set())["state"] == "accepted"
+    _rec_file(rd / "provenance", "digitization", 2, container_record=rb | {"seed_finder_sigmaScattering": 5.0}, **kw)
+    st = vc.unit_state(rec, cr, "digitization", 0, set())
+    assert st["state"] == "mismatch" and "sigmaScattering" in st["why"][0]
+    _rec_file(rd / "provenance", "digitization", 3, **kw)       # a run without the read-back
+    assert vc.unit_state(rec, cr, "digitization", 0, set())["state"] == "mismatch"
+    # other stages are not affected
+    assert vc.seed_settings.readback_problems({}, None) == []
+
+
+def test_option_b_freeze_requires_explicit_seed_settings():
+    spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
+    for camp in ("hard_scatter", "full_pileup"):
+        eff = yaml.safe_load((REPO / f"configs_production/{camp}/ttbar/v23/digitization_config.yaml").read_text())
+        want = spec["required_seed_settings"][camp]
+        assert vc.seed_settings_problems(camp, eff, want) == []
+        no_key = {k: v for k, v in eff.items() if k != "seed_sigma_scattering"}
+        assert any("explicit" in x for x in vc.seed_settings_problems(camp, no_key, want))
+        assert any("requires" in x for x in vc.seed_settings_problems(camp, eff | {"seed_sigma_scattering": 5}, want))
+        assert any("finite" in x for x in vc.seed_settings_problems(camp, eff | {"seed_sigma_scattering": float("nan")}, want))
+        typo = no_key | {"seed_sigma_scatering": 7.5}
+        assert any("look like" in x for x in vc.seed_settings_problems(camp, typo, want))
+        assert any("requires" in x for x in vc.seed_settings_problems(camp, eff | {"seed_min_pt_gev": 0.5}, want))
+        assert any("missing from the spec" in x for x in vc.seed_settings_problems(camp, eff, None))
+        loose = {k: v for k, v in want.items() if k != "seed_sigma_scattering"}
+        assert any("explicit" in x for x in vc.seed_settings_problems(camp, eff, loose))
