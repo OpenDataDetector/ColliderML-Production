@@ -50,12 +50,37 @@ def resolve_sigma_scattering(cfg: dict):
     v = float(v)
     if not math.isfinite(v) or v <= 0:
         raise SeedSettingsError(f"{KEY} must be finite and positive, got {v!r}")
+    f32 = float32_or_none(v)
+    if f32 is None or not math.isfinite(f32) or f32 <= 0:
+        # C9 (Codex r7, low): the seed finder stores a float32; refuse at config validation (and so at freeze) a value
+        # that rounds to 0 or overflows, instead of failing only in the stage
+        raise SeedSettingsError(f"{KEY} = {v!r} is not representable as a finite positive float32 ({f32!r})")
     return v, f"config {KEY}"
 
 
 def readback_matches(configured: float, readback: float) -> bool:
     """Generic float32 read-back (minPt, field): equal within 1e-6 relative."""
     return math.isfinite(readback) and abs(readback - configured) <= 1e-6 * max(1.0, abs(configured))
+
+
+def float32_or_none(x: float):
+    """x rounded to float32, or None when it overflows the float32 range (struct raises OverflowError)."""
+    try:
+        return struct.unpack("f", struct.pack("f", float(x)))[0]
+    except OverflowError:
+        return None
+
+
+def int_readback_matches(configured, readback) -> bool:
+    """Integer settings (maxSeedsPerSpM): compared as integers, never with a float tolerance (C9: a recorded 40.00001
+    must not pass for 40). An integral float read back (40.0) is accepted, a bool never."""
+    for x in (configured, readback):
+        if isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) or float(x) != int(x):
+            return False
+    return int(configured) == int(readback)
+
+
+INT_KEYS = ("num_seeds_per_spm",)
 
 
 def float32(x: float) -> float:
@@ -95,6 +120,9 @@ def readback_problems(frozen: dict, container_record: dict) -> list:
         got = cr.get(rk)
         if not isinstance(got, (int, float)) or isinstance(got, bool):
             probs.append(f"{rk} missing from the run's read-back")
+        elif k in INT_KEYS:
+            if not int_readback_matches(want, got):
+                probs.append(f"{rk} = {got} read back, frozen {k} = {want} (integer)")
         elif not (sigma_readback_matches if k == KEY else readback_matches)(float(want), float(got)):
             probs.append(f"{rk} = {got} read back, frozen {k} = {want}")
     return probs

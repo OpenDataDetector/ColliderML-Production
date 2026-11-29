@@ -409,49 +409,71 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
                     den[b] = 20; num[b] = 18 - delta
         z = np.zeros(NB)
         return (num, den, z.copy(), z.copy(), den.copy(), {})
-    orig = tm.per_event_counts
-    def run_p5(campaign, conclusive, runs=None, drop=None, run_size=64):
-        def fake(d):
+    orig, orig_read = tm.per_event_counts, cv.read_native_arm
+    no_read = lambda d: ({}, {})      # synthetic counts: no tables on disk
+
+    def run_p5(campaign, conclusive, runs=None, drop=None, run_size=64, extra=None):
+        def fake(d, tables=None):
             n = int(Path(d).name)
             ev = {e: counts(conclusive) for e in range(run_size) if (n, e) != drop}
+            for e in (extra or {}).get(n, []):
+                ev[e] = counts(conclusive)
             return ev, []
-        tm.per_event_counts = fake
+        tm.per_event_counts, cv.read_native_arm = fake, no_read
         try:
             return cv.tracking_bound(campaign, base, base, run_size, runs)
         finally:
-            tm.per_event_counts = orig
+            tm.per_event_counts, cv.read_native_arm = orig, orig_read
     r = run_p5("full_pileup", True)
     record("p5_frozen_population_pass", "production_tracking_bound", "pass on 2080 paired events", r.to_dict(),
            r.passed and r.info["paired_events"] == 2080 and r.info["n_conclusive_p5_bins"] > 0)
     for name, kw, reason in (("p5_zero_conclusive_bins", dict(conclusive=False), "zero conclusive P5 bins"),
                              ("p5_only_run_1562", dict(conclusive=True, runs=[1562]), "not the frozen sample"),
-                             ("p5_missing_event", dict(conclusive=True, drop=(50, 7)), "paired events")):
+                             ("p5_missing_event", dict(conclusive=True, drop=(50, 7)), "released local events absent"),
+                             # r8 C3 (Codex r7 finding 3): local event 64 of run 0 standing in for missing local
+                             # event 0 of run 50 (global 3200) is refused before the merge
+                             ("p5_local_id_out_of_range", dict(conclusive=True, drop=(50, 0), extra={0: [3200]}),
+                              "outside 0-63"),
+                             ("p5_local_id_64_of_previous_run", dict(conclusive=True, drop=(1, 0), extra={0: [64]},
+                                                                     runs=[0, 1]),
+                              "outside 0-63"),
+                             ("p5_repeated_run", dict(conclusive=True, runs=[0, 0]), "repeats a run")):
         r = run_p5("full_pileup", **kw)
         record(name, "production_tracking_bound", f"fail: {reason}", r.to_dict(),
                not r.passed and any(reason in d for d in r.details))
+    # PU200 run 1562 is clipped to entries 0-31: its entries 32-63 are not released and are not a problem
+    r = run_p5("full_pileup", True, drop=(1562, 40))
+    record("p5_clipped_last_run", "production_tracking_bound", "pass: run 1562 needs entries 0-31 only",
+           {"passed": r.passed, "details": r.details[:3]}, r.passed and r.info["paired_events"] == 2080)
+    r = run_p5("full_pileup", True, drop=(1562, 31))
+    record("p5_clipped_last_run_missing_released", "production_tracking_bound", "fail: run 1562 entry 31 absent",
+           r.to_dict(), not r.passed and any("run 1562" in d and "absent" in d for d in r.details))
     r = run_p5("hard_scatter", True, run_size=1280)
     record("p5_pu0_frozen_population_pass", "production_tracking_bound", "pass on 10240 paired events",
            {k: v for k, v in r.to_dict().items() if k != "info"}, r.passed and r.info["paired_events"] == 10240)
 
     # ---- r7: per-campaign P5 rule (PU200 no significant loss, PU0 signed production rule), full-release check
-    def counts2(delta):
+    def counts2(delta, gain=0.0):
         den = np.zeros(NB); num = np.zeros(NB)
         for b in range(NB):
-            if divmod(b, len(tm.ETA) - 1)[0] >= 2:
+            i = divmod(b, len(tm.ETA) - 1)[0]
+            if i >= 2:
                 den[b] = 20; num[b] = 18 - delta
+            elif i == 0 and gain:          # the 0.7-0.8 GeV bins (P4 gain)
+                den[b] = 20; num[b] = 10 + gain
         z = np.zeros(NB)
         return (num, den, z.copy(), z.copy(), den.copy(), {})
 
-    def run_arms(fn, campaign, cand_delta, run_size=64, **kw):
-        def fake(d):
+    def run_arms(fn, campaign, cand_delta, run_size=64, gain=0.0, **kw):
+        def fake(d, tables=None):
             n = int(Path(d).name)
             cand = "cand" in Path(d).parts
-            return {e: counts2(cand_delta(n) if cand else 0.0) for e in range(run_size)}, []
-        tm.per_event_counts = fake
+            return {e: counts2(cand_delta(n) if cand else 0.0, gain if cand else 0.0) for e in range(run_size)}, []
+        tm.per_event_counts, cv.read_native_arm = fake, no_read
         try:
             return fn(campaign, base / "ref", base / "cand", run_size, **kw)
         finally:
-            tm.per_event_counts = orig
+            tm.per_event_counts, cv.read_native_arm = orig, orig_read
     r = run_arms(cv.tracking_bound, "full_pileup", lambda n: 1.0)
     record("p5_pu200_significant_loss_fails", "production_tracking_bound", "fail: no_significant_loss rule", r.to_dict(),
            not r.passed and r.thresholds["rule"] == "no_significant_loss"
@@ -466,14 +488,83 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
     r = run_arms(cv.tracking_bound, "hard_scatter", lambda n: 1.0 if n % 2 else -1.0, run_size=1280)
     record("p5_pu0_keeps_signed_rule", "production_tracking_bound", "fail: production rule", r.thresholds,
            not r.passed and r.thresholds["rule"] == "production" and any("production rule" in d for d in r.details))
-    r = run_arms(cv.tracking_release, "full_pileup", lambda n: 0.0, release_events=6400, hash_inputs=False)
+
+    def rel(cand_delta, gain=4.0, runs=range(100), release_events=6400, ref="ref", cand="cand"):
+        def fn(campaign, b_ref, b_cand, run_size):
+            return cv.release_check(campaign, base / ref, base / cand, run_size, release_events, list(runs))
+        return run_arms(fn, "full_pileup", cand_delta, gain=gain)
+    r = rel(lambda n: 0.0)
     record("release_check_every_run", "release_tracking_check", "pass on 100 runs, 6400 events",
            {k: v for k, v in r.to_dict().items() if k != "info"},
            r.passed and r.info["n_runs"] == 100 and r.info["paired_events"] == 6400)
-    r = run_arms(cv.tracking_release, "full_pileup", lambda n: 1.0 if n == 7 else 0.0, release_events=6400,
-                 hash_inputs=False)
+    r = rel(lambda n: 1.0 if n == 7 else 0.0)
     record("release_check_population_and_tables", "release_tracking_check", "binned P6 table written",
            {"p6_bins": len(r.info["gate_info"]["p6_bins"]), "passed": r.passed}, len(r.info["gate_info"]["p6_bins"]) > 0)
+    # r8 C1: an arm compared with itself fails (same directory, or equal counts in every event)
+    r = rel(lambda n: 0.0, ref="cand")
+    record("release_check_same_dir_fails", "release_tracking_check", "fail: self-comparison", r.details[:3],
+           not r.passed and any("self-comparison" in d for d in r.details))
+    r = rel(lambda n: 0.0, gain=0.0, cand="cand2")
+    record("release_check_equal_arms_fail", "release_tracking_check", "fail: equal counts (self-comparison)",
+           r.details[:3], not r.passed and any("equal counts in every paired event" in d for d in r.details))
+    # r8 (Codex r7 finding 8): a P4/P6/P7 failure outside the D2 bins fails the release check even if P5 passes
+    r = rel(lambda n: -1.0, gain=0.0)
+    record("release_check_failure_outside_d2_fails", "release_tracking_check", "fail: outside the signed exceptions",
+           r.details[:3], not r.passed and any("outside the signed exceptions (D2)" in d for d in r.details))
+
+    # r8 C1: tracking_release takes its population from the frozen launch record only
+    import hashlib, json as _json, run_checks
+    def rec_file(name, **over):
+        cr = {"version_dir": str(base / "cand"), "run_size": 64, "release_events": 6400, "n_runs": 100}
+        rec = {"campaigns": {"full_pileup": {**cr, **over.pop("cr", {})}},
+               "tracking_reference": {"full_pileup": {"version_dir": str(base / over.pop("ref", "ref"))}},
+               "tracking_p5_rule": {"full_pileup": over.pop("rule", "no_significant_loss")},
+               "verifier": {"digests": over.pop("digests", run_checks.verifier_digests())}}
+        rec["digest"] = hashlib.sha256(cv._canonical(rec)).hexdigest()
+        p = work / f"launch_{name}.json"
+        p.write_text(_json.dumps(rec))
+        return p, rec["digest"]
+
+    def run_rec(name, **over):
+        p, d = rec_file(name, **over)
+        return run_arms(lambda c, *a: cv.tracking_release(c, p, d), "full_pileup", lambda n: 0.0, gain=4.0)
+    r = run_rec("good")
+    record("release_from_record_pass", "release_tracking_check", "pass, population from the record",
+           {"passed": r.passed, "details": r.details[:3], "pop": r.info.get("population")},
+           r.passed and r.info["paired_events"] == 6400 and r.info["population"]["n_runs"] == 100)
+    for name, over, reason in (("partial_record", dict(cr={"n_runs": 1}), "freezes 1"),
+                               ("rehearsal_unit_ranges", dict(cr={"unit_ranges": {"digitization": [0, 0]}}), "subset of the units"),
+                               ("self_reference", dict(ref="cand"), "self-comparison"),
+                               ("other_rule", dict(rule="production"), "P5 rule"),
+                               ("other_verifier", dict(digests={"x.py": "0" * 64}), "another verifier")):
+        r = run_rec(name, **over)
+        record(f"release_from_record_{name}", "release_tracking_check", f"fail: {reason}", r.details[:3],
+               not r.passed and any(reason in d for d in r.details))
+    p, d = rec_file("digest")
+    try:
+        cv.tracking_release("full_pileup", p, "0" * 64)
+        ok = False
+    except SystemExit:
+        ok = True
+    record("release_from_record_wrong_digest", "release_tracking_check", "refused: launch digest", ok, ok)
+
+    # r8 C2: counts and sha256 from the same explicit native file list; other layouts are not read
+    rdir = work / "c2" / "runs" / "0"
+    shutil.rmtree(work / "c2", ignore_errors=True)
+    cols = {"particles": {"event_id": [0], "particle_id": [1], "charge": [1.0], "px": [1.0], "py": [0.0], "pz": [0.0],
+                          "primary": [True]},
+            "tracker_simhits": {"event_id": [0], "particle_id": [[1]]}, "tracker_hits": {"event_id": [0], "particle_ids": [[[1]]]},
+            "tracks": {"event_id": [0], "hit_ids": [[0]], "hit_outlier": [[False]], "qop": [[1.0]], "theta": [[1.0]]}}
+    for o, c in cols.items():
+        (rdir / o).mkdir(parents=True)
+        pq.write_table(pa.table(c), rdir / o / f"{o}.parquet")
+        (rdir / "parquet" / cv.GROUP[o] / o).mkdir(parents=True)          # a stray packaged layout in the run dir
+        pq.write_table(pa.table({k: v * 2 for k, v in c.items()}), rdir / "parquet" / cv.GROUP[o] / o / "x.parquet")
+    tables, hashes = cv.read_native_arm(rdir)
+    want = {str(rdir / o / f"{o}.parquet"): hashlib.sha256((rdir / o / f"{o}.parquet").read_bytes()).hexdigest() for o in cols}
+    good = hashes == want and all(tables[o].num_rows == 1 for o in cols)
+    record("p5_inputs_one_file_list", "read_native_arm", "hashes = the native files counted; stray layout ignored",
+           {"hashes": len(hashes), "rows": {o: tables[o].num_rows for o in tables}}, good)
     try:
         tm.gate_decisions({}, {}, 64, rule="other")
         ok = False

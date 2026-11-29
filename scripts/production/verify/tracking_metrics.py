@@ -100,11 +100,18 @@ def event_counts(p, sim_pids, hit_particles, tracks):
     return num, den, fake, dup, ntrk, ratios
 
 
-def per_event_counts(arm_dir):
-    P = read_object(arm_dir, "particles", ["event_id", "particle_id", "charge", "px", "py", "pz", "primary"])
-    S = read_object(arm_dir, "tracker_simhits", ["event_id", "particle_id"])
-    H = read_object(arm_dir, "tracker_hits", ["event_id", "particle_ids"])
-    T = read_object(arm_dir, "tracks", ["event_id", "hit_ids", "hit_outlier", "qop", "theta"])
+TB_COLUMNS = {"particles": ["event_id", "particle_id", "charge", "px", "py", "pz", "primary"],
+              "tracker_simhits": ["event_id", "particle_id"],
+              "tracker_hits": ["event_id", "particle_ids"],
+              "tracks": ["event_id", "hit_ids", "hit_outlier", "qop", "theta"]}
+
+
+def per_event_counts(arm_dir, tables=None):
+    """tables: {object: pyarrow table} already read (chunk_verify.read_native_arm, the production P5 path: counts and
+    sha256 from the same bytes); without it the object is read from arm_dir (vlib.read_object layouts)."""
+    def get(o):
+        return tables[o].select(TB_COLUMNS[o]) if tables is not None else read_object(arm_dir, o, TB_COLUMNS[o])
+    P, S, H, T = get("particles"), get("tracker_simhits"), get("tracker_hits"), get("tracks")
     ip, is_, ih, it = by_event(P), by_event(S), by_event(H), by_event(T)
     out, broken = {}, []
     for e in sorted(set(ip) | set(is_) | set(ih) | set(it)):

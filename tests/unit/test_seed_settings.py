@@ -142,3 +142,19 @@ def test_digi_and_reco_uses_the_validated_value():
     assert "sigmaScattering=seed_sigma_scattering" in src
     assert 'readback["seed_finder_sigmaScattering"] = float(_sc.sigmaScattering)' in src
     assert "sigma_readback_matches(seed_sigma_scattering" in src
+
+
+def test_r8_c9_float32_representability_and_integer_cap():
+    """C9 (Codex r7, low): a positive sigma that rounds to float32 0 or overflows is refused at validation; the seed
+    cap is compared as an integer (40.00001 does not pass for 40)."""
+    for bad in (1e-50, 1e39, 3.5e38):
+        with pytest.raises(ss.SeedSettingsError):
+            ss.resolve_sigma_scattering({ss.KEY: bad})
+    assert ss.resolve_sigma_scattering({ss.KEY: 1e-40})[0] == 1e-40          # subnormal float32, still positive
+    frozen = {"num_seeds_per_spm": 40}
+    assert ss.readback_problems(frozen, {"seed_finder_maxSeedsPerSpM": 40}) == []
+    assert ss.readback_problems(frozen, {"seed_finder_maxSeedsPerSpM": 40.0}) == []
+    assert ss.readback_problems(frozen, {"seed_finder_maxSeedsPerSpM": 40.00001})
+    assert ss.readback_problems(frozen, {"seed_finder_maxSeedsPerSpM": 41})
+    assert ss.readback_problems(frozen, {"seed_finder_maxSeedsPerSpM": True})
+    assert not ss.int_readback_matches(40.5, 40)

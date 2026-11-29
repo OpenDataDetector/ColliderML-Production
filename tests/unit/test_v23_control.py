@@ -892,18 +892,25 @@ def test_p5_report_binds_reference_and_candidate(mini, tmp_path):
         h.update(extra or {})
         return {"ref_version_dir": str(refdir), "cand_version_dir": str(cand), "inputs_sha256": h,
                 "cmd": {"run_size": run_size, "release_events": None}}
-    assert vc.tracking_population_problems(rec, "full_pileup", meta()) == []
+    res = {"release_events": 6, "run_size": 4}        # what the verifier resolved (result thresholds)
+    P = lambda m, resolved=res: vc.tracking_population_problems(rec, "full_pileup", m, resolved=resolved)
+    assert P(meta()) == []
     # ctl compared with itself (or any other pair) cannot stand in for this launch
-    assert any("reference" in x for x in vc.tracking_population_problems(rec, "full_pileup", meta(refdir=v)))
-    assert any("candidate" in x for x in vc.tracking_population_problems(rec, "full_pileup", meta(cand=ref)))
-    assert any("run size" in x for x in vc.tracking_population_problems(rec, "full_pileup", meta(run_size=64)))
+    assert any("reference" in x for x in P(meta(refdir=v)))
+    assert any("candidate" in x for x in P(meta(cand=ref)))
+    assert any("same directory" in x for x in P(meta(refdir=v)))
+    assert any("run size" in x for x in P(meta(run_size=64)))
+    # r8 C7 (Codex r7 finding 13): the extent the verifier used is compared even when the command line omitted it
+    assert any("release extent 100000 used by the verifier" in x for x in P(meta(), {"release_events": 100000, "run_size": 4}))
+    assert any("does not state the release extent" in x for x in P(meta(), {}))
+    assert any("run size" in x for x in P(meta(), {"release_events": 6, "run_size": 64}))
     m = meta(); k = next(x for x in m["inputs_sha256"] if x.startswith(str(v))); m["inputs_sha256"][k] = "0" * 64
-    assert any("accepted digitization" in x for x in vc.tracking_population_problems(rec, "full_pileup", m))
+    assert any("accepted digitization" in x for x in P(m))
     m = meta(); k = next(x for x in m["inputs_sha256"] if x.startswith(str(ref))); m["inputs_sha256"][k] = "0" * 64
-    assert any("frozen tracking_reference" in x for x in vc.tracking_population_problems(rec, "full_pileup", m))
+    assert any("frozen tracking_reference" in x for x in P(m))
     # a changed candidate table after acceptance: the record's sha256 no longer matches the report's
     (v / "runs" / "1" / "tracks" / "tracks.parquet").write_text("changed")
-    assert vc.tracking_population_problems(rec, "full_pileup", meta())
+    assert P(meta())
 
 
 def test_authorization_names_the_spec(tmp_path):
@@ -931,3 +938,177 @@ def test_authorization_names_the_spec(tmp_path):
     real = REPO / "configs_production" / "v23_launch_spec.yaml"
     assert vc.tracked_in_repo(real)
     assert not vc.tracked_in_repo(spec)
+
+
+# ------------------------------------------------------------------------------------------------ r8 (Codex r7 C1-C10)
+def _release_fixture(mini, tmp_path):
+    """mini (2 runs of 4 events, release 6) with a frozen reference, accepted candidate tables and a launch record
+    requiring the full-release check; returns (rec, v, ref, report-writer)."""
+    rec, cr, v = mini
+    runs = [0, 1]
+    rec.update({"digest": "L" * 64, "verifier": {"digests": {"a.py": "1" * 64}}, "frozen_tracking_sample": {"full_pileup": runs},
+                "tracking_p5_rule": {"full_pileup": "no_significant_loss"}, "require_tracking_release": True})
+    ref = tmp_path / "v22"
+    for r in runs:
+        for obj in vc.TB_OBJECTS:
+            (ref / "runs" / str(r) / obj).mkdir(parents=True)
+            (ref / "runs" / str(r) / obj / f"{obj}.parquet").write_text(f"ref {obj} {r}")
+    rec["tracking_reference"] = {"full_pileup": vc.freeze_tracking_reference(
+        {"tracking_reference": {"full_pileup": str(ref)}}, "full_pileup", runs)[0]}
+    for r in runs:
+        rd = v / "runs" / str(r)
+        outs = []
+        for obj in vc.TB_OBJECTS:
+            (rd / obj).mkdir(exist_ok=True)
+            (rd / obj / f"{obj}.parquet").write_text(f"cand {obj} {r}")
+            outs.append(_out(rd, f"{obj}/{obj}.parquet"))
+        _rec_file(rd / "provenance", "digitization", 1, inputs=[_out(rd, "edm4hep.root")], outputs=outs)
+
+    def report(path, **over):
+        h = {str(f): rp.sha256_file(f) for f in vc.tracking_reference_files(str(ref), runs)}
+        h.update({str(f): rp.sha256_file(f) for f in vc.tracking_reference_files(str(v), runs)})
+        doc = {"all_pass": True,
+               "meta": {"campaign": "full_pileup", "runs": [0, 1], "launch_digest": "L" * 64,
+                        "verifier_sha256": {"a.py": "1" * 64}, "ref_version_dir": str(ref), "cand_version_dir": str(v),
+                        "inputs_sha256": h, "cmd": {"cmd": "tracking-release"}},
+               "results": [{"check": "release_tracking_check", "pass": True,
+                            "thresholds": {"rule": "no_significant_loss", "runs": [0, 1], "release_events": 6, "run_size": 4},
+                            "info": {"paired_events": 6, "n_conclusive_p5_bins": 3}}]}
+        for k, val in over.items():
+            sect, key = k.split("__")
+            if sect == "doc":
+                doc[key] = val
+            elif sect == "meta":
+                doc["meta"][key] = val
+            else:
+                doc["results"][0][sect][key] = val
+        path.write_text(json.dumps(doc))
+        return path
+    return rec, v, ref, report
+
+
+def test_r8_c1_full_release_report_binds_to_the_launch_record(mini, tmp_path):
+    """C1 / R-new-2: the full-release P5 report is a release gate when the record requires it; it binds only as a
+    passing release_tracking_check over every released run of this record, with every event paired, the frozen rule,
+    reference and verifier, and candidate tables equal to the accepted digitization outputs."""
+    rec, v, ref, report = _release_fixture(mini, tmp_path)
+    tr = tmp_path / "tracking_release.json"
+    assert vc.tracking_release_problems(rec, "full_pileup", tr) == ["tracking_release.json missing (full-release P5 check, PRODUCTION_PLAN section 7)"]
+    assert vc.tracking_release_problems(rec, "full_pileup", report(tr)) == []
+    bad = {"failed": dict(doc__all_pass=False), "for campaign": dict(meta__campaign="hard_scatter"),
+           "not bound": dict(meta__launch_digest="X" * 64), "another verifier": dict(meta__verifier_sha256={}),
+           "every released run": dict(thresholds__runs=[0]), "paired events": dict(info__paired_events=4),
+           "conclusive": dict(info__n_conclusive_p5_bins=0), "P5 rule": dict(thresholds__rule="production"),
+           "release extent": dict(thresholds__release_events=4), "is not the frozen": dict(meta__ref_version_dir=str(v)),
+           "same directory": dict(meta__cand_version_dir=str(ref))}
+    for why, over in bad.items():
+        got = vc.tracking_release_problems(rec, "full_pileup", report(tr, **over))
+        assert any(why in x for x in got), (why, got)
+    # a tracking_bound report cannot stand in for it
+    tr.write_text(json.dumps({"all_pass": True, "results": [{"check": "production_tracking_bound", "pass": True}]}))
+    assert vc.tracking_release_problems(rec, "full_pileup", tr) == ["not a release_tracking_check result"]
+    # a report over a candidate table replaced after acceptance (release_problems also checks outputs in place)
+    (v / "runs" / "0" / "tracks" / "tracks.parquet").write_text("other generation")
+    assert any("accepted digitization" in x for x in vc.tracking_release_problems(rec, "full_pileup", report(tr)))
+
+
+def test_r8_c1_full_release_reference_beyond_the_sample(mini, tmp_path):
+    """For runs outside the frozen sample the reference tables are compared by set (every per-run table present);
+    the sample's tables keep their frozen sha256."""
+    rec, v, ref, report = _release_fixture(mini, tmp_path)
+    rec["frozen_tracking_sample"] = {"full_pileup": [0]}
+    rec["tracking_reference"] = {"full_pileup": vc.freeze_tracking_reference(
+        {"tracking_reference": {"full_pileup": str(ref)}}, "full_pileup", [0])[0]}
+    tr = report(tmp_path / "tr.json")
+    assert vc.tracking_release_problems(rec, "full_pileup", tr) == []
+    (ref / "runs" / "1" / "tracks" / "tracks.parquet").unlink()
+    assert any("every per-run table" in x for x in vc.tracking_release_problems(rec, "full_pileup", tr))
+
+
+def _prod_rec(version_dir, **kw):
+    return {"campaigns": {"full_pileup": {"version_dir": str(version_dir)}}, **kw}
+
+
+def test_r8_c4_production_roots_need_a_production_authorization(tmp_path, monkeypatch):
+    root = vc.PRODUCTION_ROOTS[0]
+    staging = f"{root}/staging/simulation/full_pileup/ttbar/v23"
+    assert vc.under_production_root(staging) and not vc.under_production_root(str(tmp_path))
+    assert not vc.under_production_root(root + "_other/x")
+    assert vc.production_record_problems(_prod_rec(tmp_path)) == []                      # rehearsal root
+    assert vc.production_record_problems(_prod_rec(staging))                             # pre-r8 record: no mode
+    assert vc.production_record_problems(_prod_rec(staging, mode="rehearsal"))
+    auth = {"approved_sha": "a" * 40, "purpose": "production"}
+    assert vc.production_record_problems(_prod_rec(staging, mode="production", authorization=auth,
+                                                   authorization_sha256="f" * 64)) == []
+    assert any("purpose" in x for x in vc.production_record_problems(
+        _prod_rec(staging, mode="production", authorization=dict(auth, purpose="dry_run"), authorization_sha256="f" * 64)))
+    assert any("without an authorization" in x for x in vc.production_record_problems(_prod_rec(staging, mode="production")))
+    # the committed production spec uses no rehearsal relaxation; each relaxation is listed
+    spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
+    assert vc.rehearsal_relaxations(spec) == []
+    relaxed = json.loads(json.dumps(spec))
+    relaxed["campaigns"]["full_pileup"]["unit_ranges"] = {"digitization": [17, 18]}
+    relaxed["campaigns"]["hard_scatter"]["require_protected_parents"] = False
+    relaxed["require_tracking_release"] = False
+    relaxed["accepted_shas"] = {"package_parquet": ["b" * 40]}
+    assert len(vc.rehearsal_relaxations(relaxed)) == 4
+
+
+def test_r8_c4_freeze_without_authorization_refuses_the_production_spec(tmp_path, monkeypatch, capsys):
+    """The committed spec's version dirs are production staging roots: freeze from the spec alone is refused before
+    anything is hashed or written, also when run from another working directory (C10)."""
+    monkeypatch.chdir(tmp_path)
+    out = tmp_path / "rec.json"
+    rc = vc.freeze(str(REPO / "configs_production/v23_launch_spec.yaml"), str(out), None)
+    assert rc == 1 and not out.exists()
+    assert "production staging roots" in capsys.readouterr().out
+    dec = tmp_path / "plan.md"; dec.write_text("plan")
+    a = tmp_path / "auth.json"
+    a.write_text(json.dumps({"approved_sha": "a" * 40, "authorized_by": "x", "date": "d",
+                             "decision_records": {str(dec): rp.sha256_file(dec)}}))
+    assert vc.freeze(str(REPO / "configs_production/v23_launch_spec.yaml"), str(out), str(a)) == 1 and not out.exists()
+    assert "purpose" in capsys.readouterr().out
+    a.write_text(json.dumps({"approved_sha": "a" * 40, "authorized_by": "x", "date": "d", "purpose": "launch",
+                             "decision_records": {str(dec): rp.sha256_file(dec)}}))
+    assert vc.load_authorization(str(a))[1]
+
+
+def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, tmp_path, monkeypatch, capsys):
+    rec, cr, v = mini
+    monkeypatch.setattr(vc, "PRODUCTION_ROOTS", (str(tmp_path),))
+    monkeypatch.setattr(vc, "check", lambda *a, **k: [])
+    monkeypatch.setattr(vc, "unit_dispatch_problems", lambda *a, **k: [])
+    rec.update({"schema": vc.SCHEMA, "mode": "rehearsal", "budget": {"ledger": str(tmp_path / "ledger.jsonl")}})
+    rec["digest"] = vc.record_digest(rec)
+    rf = tmp_path / "rec.json"; rf.write_text(json.dumps(rec))
+    units = tmp_path / "u.txt"; units.write_text("0\n")
+    args = ["dispatch", str(rf), "--campaign", "full_pileup", "--stage", "digitization", "--units", str(units),
+            "--nodes", "1", "--time", "00:10:00", "--per-wave", "1"]
+    assert vc.main(args) == 1
+    assert "production staging root needs a production freeze" in capsys.readouterr().out
+
+
+def test_r8_c5_authorization_binds_the_verifier_digests(tmp_path):
+    vdir = REPO / "scripts" / "production" / "verify"
+    dig = vc._verifier_digests(str(vdir))
+    assert len(dig) == 22 and all(vc.tracked_in_repo(vdir / k) for k in dig)
+    assert vc.verifier_authorization_problems({}, str(vdir), dig) == []                     # rehearsal
+    assert vc.verifier_authorization_problems({"verifier_digests": dig}, str(vdir), dig) == []
+    assert any("verifier_digests missing" in x for x in vc.verifier_authorization_problems({"x": 1}, str(vdir), dig))
+    other = dict(dig, **{"chunk_verify.py": "0" * 64})
+    assert any("differs" in x for x in vc.verifier_authorization_problems({"verifier_digests": other}, str(vdir), dig))
+    assert any("untracked" in x for x in vc.verifier_authorization_problems(
+        {"verifier_digests": dig}, str(vdir), dig, tracked=lambda p: False))
+    # the committed spec names the tracked verifier, relative to the repository root (C10)
+    spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
+    assert vc.repo_path(spec["verifier_dir"]) == vdir and spec["require_tracking_release"] is True
+
+
+def test_r8_c10_spec_paths_resolve_against_the_repository(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    assert vc.repo_path("configs_production/x.yaml") == REPO / "configs_production/x.yaml"
+    assert vc.repo_path("/abs/x.yaml") == Path("/abs/x.yaml")
+    spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
+    vd = vc._spec_version_dirs(spec)
+    assert vd["full_pileup"].endswith("staging/simulation/full_pileup/ttbar/v23"), vd
+    assert vd["hard_scatter"].endswith("staging/simulation/hard_scatter/ttbar/v23"), vd

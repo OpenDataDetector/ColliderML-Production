@@ -19,10 +19,20 @@ writers, converters or packagers.
 
 Self-test (login node, about 1 min):
 
-    ~/.conda/envs/collider-env/bin/python selftest.py <work dir> <report.json>
+    cd scripts/production/verify && ~/.conda/envs/collider-env/bin/python selftest.py <work dir> <report.json>
 
 Pass = every clean case passes with 0 skipped, every mutation fails its named check, every known answer
 matches. Result files: expected/examined/failed/skipped per check; pass = examined == expected, failed == 0,
 skipped == 0.
 
 r7 (2026-11-29): copied from `testbed/reruns_2026-11-18/verify` (unchanged there) and changed in `tracking_metrics.py` (rule `no_significant_loss`, binned P6 table in info), `chunk_verify.py` (per-campaign P5 rule, `tracking-release`, `--workers`) and `selftest_chunks.py` (6 new cases). Self-test: 169 cases pass.
+
+r8 (2026-11-29): moved under version control at `scripts/production/verify` (the production spec's `verifier_dir`,
+relative to the repository root; an authorized freeze requires every digested file to be tracked and equal to the
+authorization's `verifier_digests`). Changes for the Codex r7 findings: `tracking-release` takes its population
+from the frozen launch record (`--launch-record`, no directory or size arguments) and refuses a record with unit
+ranges, fewer runs than the release, the same directory or tables on both sides, equal counts in every event, another
+rule or another verifier (C1); P5 counts and input sha256 come from one explicit native file list read once
+(`read_native_arm`, C2); each run's local event ids are range- and completeness-checked before the merge, run 1562
+clipped to entries 0-31 (C3); the full-release check fails on any P4, P6 or P7 failure outside the D2 fake-rate bins.
+Self-test: 185 cases pass (also `tests/unit/test_v23_verifier.py`).

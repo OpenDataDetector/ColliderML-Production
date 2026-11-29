@@ -43,10 +43,14 @@ declared here and recorded in the result thresholds:
     production). The P4/P6/P7 outcomes are reported in info, with the binned P6 table (P6 0.7-1 GeV bins accepted
     as D2, 2026-11-27).
 
-tracking_release() is the full-release P5 check after production (not a launch gate; PRODUCTION_PLAN_v5): the same
-per-campaign rule, bootstrap and seed over EVERY released run of the campaign (PU200 runs 0-1562, run 1562 entries
-0-31; PU0 runs 0-7, which is the frozen sample), with the binned P5 and P6 tables, the outcome under the signed
-production rule for comparison, and the sha256 of every native table read. CLI `tracking-release`.
+tracking_release() is the full-release P5 check after production (PRODUCTION_PLAN_v5 section 7; the controller's
+release gate binds its report when the launch record requires it): the same per-campaign rule, bootstrap and seed
+over EVERY released run of the campaign (PU200 runs 0-1562, run 1562 entries 0-31; PU0 runs 0-7, which is the frozen
+sample). r8 (Codex r7 findings 1-3, 8): the population (reference and candidate dirs, run size, release extent, run
+count, rule) comes from the frozen launch record only; a rehearsal record with unit ranges, the same directory or the
+same tables on both sides, or equal counts in every event is refused; each arm's tables are one explicit native file
+list whose sha256 and counts come from the same bytes; each run's local event ids are range- and completeness-checked
+before the merge; any P4, P6 or P7 failure outside the D2 fake-rate bins fails. CLI `tracking-release`.
   CLI `tracking-bound` writes the result bound to campaign, run list, launch digest and the sha256 of every native
   table read (both arms).
 
@@ -57,8 +61,8 @@ CLI:
       [--launch-record LAUNCH.json --campaign C] [--truth-base V1_TRUTH_DIR] [--manifest chunkK_inputs.json ...]
   python chunk_verify.py tracking-bound --campaign full_pileup --ref-version-dir .../v22 --cand-version-dir .../v23 \
       --run-size 64 --launch-digest D --out tracking_bound.json
-  python chunk_verify.py tracking-release --campaign full_pileup --ref-version-dir .../v22 --cand-version-dir .../v23 \
-      --run-size 64 --launch-digest D --workers 24 --out tracking_release.json
+  python chunk_verify.py tracking-release --campaign full_pileup --launch-record LAUNCH.json --launch-digest D \
+      --workers 24 --out tracking_release.json
   python chunk_verify.py reduce --summaries 'DIR/*.summary.json' --release-events 100000 --chunk-size 100 \
       --pileup-mu 200 --out reduce.json
 Exit 0 only if every result passes.
@@ -685,38 +689,88 @@ def reduce(summaries: list[dict], release_events: int, chunk_size: int, pileup_m
     return out
 
 
-def _arm_files(d: Path) -> list[Path]:
-    return [f for o in ("particles", "tracker_simhits", "tracker_hits", "tracks")
-            for f in sorted((Path(d) / o).glob("*.parquet"))]
+# P5 inputs (Codex r7 findings 2 and 3, PRODUCTION_PLAN_v5 C2, C3): ONE explicit file list per arm and run, the
+# native layout <run>/<obj>/*.parquet that the controller binds to the accepted digitization outputs. Every file is
+# read once: its sha256 and its table come from the same bytes, so the counted files are the hashed files (no other
+# layout is searched, no file is reopened between counting and hashing).
+TB_OBJECTS = ("particles", "tracker_simhits", "tracker_hits", "tracks")
+# D2 (Daniel 2026-11-27): PU200 sub-GeV fake-rate bins accepted as the cost of minPt 0.65 GeV; every other P4, P6
+# (fake above 1 GeV, duplicates) or P7 failure stops the full-release check (Codex r7 finding 8)
+D2_FAKE_BINS = {"full_pileup": ("pT[0.7,0.8) |eta|[1.0,2.0)", "pT[0.7,0.8) |eta|[2.0,2.5)",
+                                "pT[0.8,1.0) |eta|[1.0,2.0)"),
+                "hard_scatter": ()}
 
 
-def _arm_counts(d: str, n: int, run_size: int, release_events: int, hash_inputs: bool):
-    """Per-event counts of one run of one arm, keyed by global event id (released events only), with the sha256 of
-    the tables read. Top level so a process pool can run it; the result does not depend on the pool."""
+def native_arm_files(run_dir) -> dict:
+    """The tables of one arm's run that P5 reads: <run>/<obj>/*.parquet for the four objects, hidden files excluded."""
+    return {o: sorted(p for p in (Path(run_dir) / o).glob("*.parquet") if not p.name.startswith("."))
+            for o in TB_OBJECTS}
+
+
+def read_native_arm(run_dir):
+    """(tables, sha256 per file) from native_arm_files: each file is read into memory once, hashed, and parsed from
+    those bytes. Raises if an object has no table."""
+    import pyarrow as pa
     import tracking_metrics as tm
-    c, bk = tm.per_event_counts(Path(d))
-    counts = {e + n * run_size: v for e, v in c.items() if e + n * run_size < release_events}
-    broken = [e + n * run_size for e in bk if e + n * run_size < release_events]
-    inputs = {str(f): hashlib.sha256(f.read_bytes()).hexdigest() for f in _arm_files(Path(d))} if hash_inputs else {}
-    return counts, broken, inputs
+    tables, hashes = {}, {}
+    for o, fs in native_arm_files(run_dir).items():
+        if not fs:
+            raise FileNotFoundError(f"{run_dir}: no {o} tables")
+        parts = []
+        for f in fs:
+            b = f.read_bytes()
+            hashes[str(f)] = hashlib.sha256(b).hexdigest()
+            parts.append(pq.read_table(pa.BufferReader(b), columns=tm.TB_COLUMNS[o]))
+            del b
+        tables[o] = pa.concat_tables(parts)
+    return tables, hashes
+
+
+def _arm_counts(d: str, n: int, run_size: int, release_events: int, hash_inputs: bool, side: str = ""):
+    """Per-event counts of one run of one arm, keyed by global event id (released events only), the sha256 of the
+    tables read, and the run's population problems. Top level so a process pool can run it; the result does not
+    depend on the pool. C3: every local event id must lie in 0..run_size-1 and the run must hold every released
+    local event (0..min(run_size, release - n x run_size) - 1; run 1562 of PU200: 0-31) before the merge."""
+    import tracking_metrics as tm
+    tables, inputs = read_native_arm(d)
+    c, bk = tm.per_event_counts(Path(d), tables=tables)
+    n_rel = max(0, min(run_size, release_events - n * run_size))
+    local = set(c) | set(bk)
+    probs = []
+    outside = sorted(e for e in local if not 0 <= e < run_size)
+    if outside:
+        probs.append(f"{side} run {n}: {len(outside)} local event id(s) outside 0-{run_size - 1}, e.g. {outside[:5]}")
+    missing = sorted(set(range(n_rel)) - local)
+    if missing:
+        probs.append(f"{side} run {n}: {len(missing)} of {n_rel} released local events absent, e.g. {missing[:5]}")
+    counts = {e + n * run_size: v for e, v in c.items() if 0 <= e < n_rel}
+    broken = [e + n * run_size for e in bk if 0 <= e < n_rel]
+    return counts, broken, (inputs if hash_inputs else {}), probs
 
 
 def _collect(ref_version_dir, cand_version_dir, runs, run_size, release_events, hash_inputs, workers):
     jobs = [(str(Path(vd) / f"runs/{n}"), n, side) for n in runs
             for vd, side in ((ref_version_dir, "ref"), (cand_version_dir, "cand"))]
-    ref, cand, broken, inputs = {}, {}, [], {}
+    ref, cand, broken, inputs, probs = {}, {}, [], {}, []
+    if len(set(runs)) != len(runs):
+        probs.append("the run list repeats a run")
     if workers and workers > 1:
         from concurrent.futures import ProcessPoolExecutor
         with ProcessPoolExecutor(workers) as ex:
-            futs = [ex.submit(_arm_counts, d, n, run_size, release_events, hash_inputs) for d, n, _ in jobs]
+            futs = [ex.submit(_arm_counts, d, n, run_size, release_events, hash_inputs, side) for d, n, side in jobs]
             outs = [f.result() for f in futs]
     else:
-        outs = [_arm_counts(d, n, run_size, release_events, hash_inputs) for d, n, _ in jobs]
-    for (_, _, side), (c, bk, inp) in zip(jobs, outs):
-        (ref if side == "ref" else cand).update(c)
+        outs = [_arm_counts(d, n, run_size, release_events, hash_inputs, side) for d, n, side in jobs]
+    for (_, n, side), (c, bk, inp, pr) in zip(jobs, outs):
+        tgt = ref if side == "ref" else cand
+        taken = sorted(set(c) & set(tgt))
+        if taken:      # C3: never merge one run's events over another's
+            probs.append(f"{side} run {n}: {len(taken)} global event id(s) already taken by another run, e.g. {taken[:5]}")
+        tgt.update(c)
         broken += bk
         inputs.update(inp)
-    return ref, cand, broken, inputs
+        probs += pr
+    return ref, cand, broken, inputs, probs
 
 
 def _p5_population_checks(r, ref, cand, runs, run_size, release_events, g):
@@ -737,8 +791,9 @@ def tracking_bound(campaign, ref_version_dir, cand_version_dir, run_size, runs=N
     """Binding production tracking rule with the FROZEN sample and bootstrap (module docstring). The population is
     the released events of the frozen runs (run 1562 of PU200: entries 0-31, events 99968-99999), paired by global
     event id; a run list other than the frozen one is reported as not binding and fails. FAIL without the whole
-    population, with zero conclusive P5 bins, or with any P5 failure under the campaign's rule. hash_inputs: sha256
-    of every native table read (both arms) in info["inputs"]. workers: runs read in parallel processes (same result)."""
+    population, with a run whose local events are out of range or incomplete, with zero conclusive P5 bins, or with
+    any P5 failure under the campaign's rule. hash_inputs: sha256 of every native table read (both arms) in
+    info["inputs"], from the bytes counted. workers: runs read in parallel processes (same result)."""
     import tracking_metrics as tm
     fz = FROZEN_TRACKING
     rule = fz["rule"][campaign]
@@ -746,17 +801,19 @@ def tracking_bound(campaign, ref_version_dir, cand_version_dir, run_size, runs=N
     runs = list(runs) if runs is not None else frozen
     if release_events is None:
         release_events = {"full_pileup": 100000, "hard_scatter": 10240}[campaign]
-    ref, cand, broken, inputs = _collect(ref_version_dir, cand_version_dir, runs, run_size, release_events,
-                                         hash_inputs, workers)
+    ref, cand, broken, inputs, cprobs = _collect(ref_version_dir, cand_version_dir, runs, run_size, release_events,
+                                                 hash_inputs, workers)
     g = tm.gate_decisions(ref, cand, run_size, p_d2=fz["p_d2"], rule=rule, min_count=fz["min_count"],
                           n_boot=fz["n_boot"], seed=fz["seed"], broken=broken, bootstrap=fz["bootstrap"])
     r = Result("production_tracking_bound", thresholds={**{k: v for k, v in fz.items() if k not in ("full_pileup", "hard_scatter", "rule")},
                                                        "rule": rule, "runs": runs, "release_events": release_events,
-                                                       "rule_p5": RULE_TEXT[rule]})
+                                                       "run_size": run_size, "rule_p5": RULE_TEXT[rule]})
     p5 = [d for d in g.details if d.startswith("P5") or d.startswith("events not in both")]
     r.expected = r.examined = 1
     if runs != frozen:
         r.fail(f"run list {runs} is not the frozen sample of {campaign} (not binding)")
+    for x in cprobs:
+        r.fail(x)
     paired, conclusive = _p5_population_checks(r, ref, cand, runs, run_size, release_events, g)
     for d in p5:
         r.fail(d)
@@ -768,37 +825,105 @@ def tracking_bound(campaign, ref_version_dir, cand_version_dir, run_size, runs=N
     return r
 
 
-def tracking_release(campaign, ref_version_dir, cand_version_dir, run_size, release_events=None, hash_inputs=True,
-                     workers=1) -> Result:
-    """Full-release P5 check after production (module docstring): every released run of the campaign, the campaign's
-    rule, the frozen bootstrap. Not a launch gate (the controller binds production_tracking_bound only); it is the
-    post-production check Daniel's PU200 decision asks for. info: binned P5 and P6 tables, and the bins that the
-    signed production rule (lower bound > -0.002) would fail, for comparison."""
+def _same_counts(a, b) -> bool:
+    return all(np.array_equal(np.asarray(x), np.asarray(y)) for x, y in zip(a[:5], b[:5])) and a[5] == b[5]
+
+
+def release_population(rec: dict, campaign: str) -> tuple[dict, list[str]]:
+    """C1 (Codex r7 finding 1): the full-release population from the FROZEN launch record only: reference = the
+    record's tracking_reference version dir, candidate = the campaign's version dir, run size, release extent and run
+    count as frozen, runs 0..ceil(release / run size) - 1, the campaign's frozen P5 rule. Refused: a record covering a
+    subset of the units (rehearsal unit_ranges), fewer frozen runs than the release needs, the same directory on both
+    sides, a P5 rule other than this verifier's, or a record frozen with another verifier."""
+    cr = rec["campaigns"][campaign]
+    run_size, release_events, n_runs = int(cr["run_size"]), int(cr["release_events"]), int(cr["n_runs"])
+    ref = ((rec.get("tracking_reference") or {}).get(campaign) or {}).get("version_dir")
+    cand = cr["version_dir"]
+    runs = list(range((release_events + run_size - 1) // run_size))
+    rule = (rec.get("tracking_p5_rule") or {}).get(campaign)
+    probs = []
+    if not ref:
+        probs.append(f"the launch record has no tracking_reference for {campaign}")
+    elif os.path.realpath(ref) == os.path.realpath(cand):
+        probs.append("reference and candidate are the same directory (self-comparison)")
+    if len(runs) > n_runs:
+        probs.append(f"the release needs runs 0-{runs[-1]}, the launch record freezes {n_runs}")
+    if cr.get("unit_ranges"):
+        probs.append(f"the launch record covers a subset of the units (unit_ranges {cr['unit_ranges']}): not a full release")
+    if rule != FROZEN_TRACKING["rule"][campaign]:
+        probs.append(f"frozen P5 rule {rule!r} is not this verifier's {FROZEN_TRACKING['rule'][campaign]!r}")
+    import run_checks
+    if (rec.get("verifier") or {}).get("digests") != run_checks.verifier_digests():
+        probs.append("the launch record was frozen with another verifier (digests differ)")
+    return {"ref_version_dir": ref, "cand_version_dir": cand, "run_size": run_size, "release_events": release_events,
+            "n_runs": n_runs, "runs": runs, "rule": rule}, probs
+
+
+def release_check(campaign, ref_version_dir, cand_version_dir, run_size, release_events, runs, hash_inputs=True,
+                  workers=1) -> Result:
+    """The full-release P5 check on a given population (tracking_release derives it from the launch record): the
+    campaign's rule and the frozen bootstrap over every run given. FAIL also when the two arms are the same
+    directory, share a file, or have equal counts in every paired event (self-comparison), and on any P4, P6 or P7
+    failure outside the D2 fake-rate bins (D2_FAKE_BINS). info: binned P5 and P6 tables, and the bins that the signed
+    production rule (lower bound > -0.002) would fail, for comparison."""
     import tracking_metrics as tm
     fz = FROZEN_TRACKING
     rule = fz["rule"][campaign]
-    if release_events is None:
-        release_events = {"full_pileup": 100000, "hard_scatter": 10240}[campaign]
-    runs = list(range((release_events + run_size - 1) // run_size))
-    ref, cand, broken, inputs = _collect(ref_version_dir, cand_version_dir, runs, run_size, release_events,
-                                         hash_inputs, workers)
+    ref, cand, broken, inputs, cprobs = _collect(ref_version_dir, cand_version_dir, runs, run_size, release_events,
+                                                 True, workers)
     g = tm.gate_decisions(ref, cand, run_size, p_d2=fz["p_d2"], rule=rule, min_count=fz["min_count"],
                           n_boot=fz["n_boot"], seed=fz["seed"], broken=broken, bootstrap=fz["bootstrap"])
     r = Result("release_tracking_check", thresholds={**{k: v for k, v in fz.items() if k not in ("full_pileup", "hard_scatter", "rule")},
-                                                    "rule": rule, "runs": f"0-{runs[-1]} (every released run)",
-                                                    "release_events": release_events, "rule_p5": RULE_TEXT[rule]})
+                                                    "rule": rule, "runs": list(runs), "run_size": run_size,
+                                                    "release_events": release_events, "rule_p5": RULE_TEXT[rule],
+                                                    "d2_fake_bins": list(D2_FAKE_BINS[campaign])})
     p5 = [d for d in g.details if d.startswith("P5") or d.startswith("events not in both")]
+    other = [d for d in g.details if d not in p5]
+    d2 = [d for d in other if any(d.startswith(f"P6 {b}: fake change") for b in D2_FAKE_BINS[campaign])]
     r.expected = r.examined = 1
+    if os.path.realpath(ref_version_dir) == os.path.realpath(cand_version_dir):
+        r.fail("reference and candidate are the same directory (self-comparison)")
+    ref_real = {os.path.realpath(f) for f in inputs if f.startswith(str(ref_version_dir).rstrip("/") + "/")}
+    cand_real = {os.path.realpath(f) for f in inputs if f.startswith(str(cand_version_dir).rstrip("/") + "/")}
+    if ref_real & cand_real:
+        r.fail(f"{len(ref_real & cand_real)} table(s) read on both sides (self-comparison)")
+    for x in cprobs:
+        r.fail(x)
     paired, conclusive = _p5_population_checks(r, ref, cand, runs, run_size, release_events, g)
+    if paired and all(_same_counts(ref[e], cand[e]) for e in paired):
+        r.fail("equal counts in every paired event: the arms are the same reconstruction (self-comparison)")
     for d in p5:
         r.fail(d)
-    r.info = {"gate_details_other": [d for d in g.details if d not in p5], "gate_info": g.info,
+    for d in other:
+        if d not in d2:
+            r.fail(f"outside the signed exceptions (D2): {d}")
+    r.info = {"gate_details_other": other, "d2_exceptions_used": d2, "gate_info": g.info,
               "gate_expected": g.expected, "gate_examined": g.examined, "paired_events": len(paired),
               "n_runs": len(runs), "n_conclusive_p5_bins": len(conclusive),
               "bins_failing_signed_production_rule": [b["bin"] for b in conclusive if not b["lower"] > -0.002],
               "bins_with_significant_loss": [b["bin"] for b in conclusive if not b["upper"] >= 0]}
     if hash_inputs:
         r.info["inputs"] = inputs
+    return r
+
+
+def tracking_release(campaign, launch_record, launch_digest, workers=1) -> Result:
+    """Full-release P5 check after production (module docstring; Codex r7 finding 1): the population comes from the
+    frozen launch record (release_population), never from caller arguments. A population problem fails the result
+    before any table is read."""
+    rec, _ = load_launch_record(launch_record, campaign, launch_digest)
+    pop, probs = release_population(rec, campaign)
+    if probs:
+        r = Result("release_tracking_check", expected=1, examined=1, thresholds={"rule": pop["rule"], "runs": pop["runs"],
+                                                                                 "release_events": pop["release_events"],
+                                                                                 "run_size": pop["run_size"]})
+        for x in probs:
+            r.fail(x)
+        r.info = {"population": pop, "paired_events": 0, "n_runs": len(pop["runs"]), "n_conclusive_p5_bins": 0}
+        return r
+    r = release_check(campaign, pop["ref_version_dir"], pop["cand_version_dir"], pop["run_size"], pop["release_events"],
+                      pop["runs"], hash_inputs=True, workers=workers)
+    r.info["population"] = pop
     return r
 
 
@@ -864,12 +989,11 @@ def main(argv=None):
     tb.add_argument("--no-hash", action="store_true", help="test only: skip the input sha256 (the result then fails)")
     tb.add_argument("--workers", type=int, default=1, help="runs read in parallel processes (same result)")
     tb.add_argument("--out", required=True)
-    tr = sub.add_parser("tracking-release", help="P5 over every released run, after production (tracking_release.json)")
+    tr = sub.add_parser("tracking-release", help="P5 over every released run, after production (tracking_release.json); "
+                                                 "the population comes from the launch record only")
     tr.add_argument("--campaign", required=True, choices=("full_pileup", "hard_scatter"))
-    tr.add_argument("--ref-version-dir", required=True, help="reference version dir (v22) with runs/<n>/")
-    tr.add_argument("--cand-version-dir", required=True, help="the released v23 version dir with runs/<n>/")
-    tr.add_argument("--run-size", type=int, required=True)
-    tr.add_argument("--release-events", type=int)
+    tr.add_argument("--launch-record", required=True, help="the frozen launch record (reference, candidate, run size, "
+                                                           "release extent and run count are taken from it)")
     tr.add_argument("--launch-digest", required=True)
     tr.add_argument("--workers", type=int, default=1, help="runs read in parallel processes (same result)")
     tr.add_argument("--out", required=True)
@@ -955,12 +1079,14 @@ def main(argv=None):
         S = [json.loads(Path(p).read_text()) for p in paths]
         out = reduce(S, a.release_events, a.chunk_size, a.pileup_mu)
     elif a.cmd == "tracking-release":
-        r = tracking_release(a.campaign, a.ref_version_dir, a.cand_version_dir, a.run_size, a.release_events,
-                             hash_inputs=True, workers=a.workers)
+        r = tracking_release(a.campaign, a.launch_record, a.launch_digest, workers=a.workers)
         out = [r]
-        extra_meta = {"campaign": a.campaign, "runs": r.thresholds["runs"], "ref_version_dir": a.ref_version_dir,
-                      "cand_version_dir": a.cand_version_dir, "inputs_sha256": r.info.pop("inputs", None),
-                      "launch_digest": a.launch_digest}
+        pop = r.info.get("population") or {}
+        extra_meta = {"campaign": a.campaign, "runs": r.thresholds.get("runs"),
+                      "ref_version_dir": pop.get("ref_version_dir"), "cand_version_dir": pop.get("cand_version_dir"),
+                      "run_size": pop.get("run_size"), "release_events": pop.get("release_events"),
+                      "inputs_sha256": r.info.pop("inputs", None), "launch_digest": a.launch_digest,
+                      "launch_record": str(Path(a.launch_record).resolve())}
     else:
         runs = [int(x) for x in a.runs.split(",")] if a.runs else None
         r = tracking_bound(a.campaign, a.ref_version_dir, a.cand_version_dir, a.run_size, runs, a.release_events,

@@ -6,13 +6,19 @@
 #       --authorization /global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_authorization.json \
 #       --out /global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_launch_record.json
 #   authorization: {"approved_sha": "<40 hex>", "authorized_by": "...", "date": "...",
+#                   "purpose": "production",          # or "dry_run": every check, nothing written
 #                   "launch_spec": {"path": "configs_production/v23_launch_spec.yaml", "sha256": "<sha256 of this file>"},
+#                   "verifier_digests": {"<file>": "<sha256>", ...},   # run_checks.verifier_digests() of the reviewed verifier
 #                   "decision_records": {"<path of the signed plan / decision record>": "<sha256>"}}
+# The version dirs lie under /global/cfs/cdirs/m4958/data/ColliderML (a production root): freeze refuses without an
+# authorization, refuses the rehearsal-only keys (unit_ranges, require_protected_parents false, accepted_shas,
+# require_tracking_bound false, require_tracking_release not true), and resolves relative paths against the
+# repository root.
 decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); production after sign-off"
 approved_sha: FILL_AT_SIGN_OFF   # not used with --authorization (the authorization file names the commit)
 approved_ref: origin/release/v23
 approved_remote: https://github.com/OpenDataDetector/ColliderML-Production
-verifier_dir: /global/cfs/cdirs/m4958/usr/danieltm/ColliderML/software/colliderml-release-2/testbed/v23_plan/r7/verify   # r7: per-campaign P5 rule, binned P6, tracking-release
+verifier_dir: scripts/production/verify   # tracked in this repository (r8; was the round folder r7/verify); relative to the repo root
 cap_node_hours: 1100
 retry_allowance: 0.15
 rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTION_PLAN_v3 section 6): wave wall / units per wave;
@@ -24,6 +30,7 @@ required_image_ids:            # freeze refuses an image tag that resolves to an
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
   ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
 require_tracking_bound: true   # release inventory and the finalizer need the P5 result over the frozen sample
+require_tracking_release: true # r8: ... and the full-release P5 check (chunk_verify.py tracking-release, every released run)
 required_seed_settings:        # per campaign (Daniel 2026-11-29, PRODUCTION_PLAN_v5 section 2): PU0 sigmaScattering 7.5
                                # (option B), PU200 5; freeze refuses a tracking config with other values, every accepted
                                # run's seed-finder read-back (digi_provenance.json) must equal them (incl. maxSeedsPerSpM)
