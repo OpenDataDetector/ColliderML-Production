@@ -1,0 +1,230 @@
+{
+ "object": "tracks",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "d0",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": "perigee w.r.t. the z axis"
+  },
+  {
+   "name": "z0",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "phi",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "rad",
+   "note": ""
+  },
+  {
+   "name": "theta",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "rad",
+   "note": ""
+  },
+  {
+   "name": "qop",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "e/GeV",
+   "note": ""
+  },
+  {
+   "name": "majority_particle_id",
+   "type": "list<element: uint64>",
+   "nullable": true,
+   "unit": "",
+   "note": "MCParticle index; 2**64-1 = no majority particle"
+  },
+  {
+   "name": "hit_ids",
+   "type": "list<element: list<element: uint32>>",
+   "nullable": false,
+   "unit": "",
+   "note": "indices into reco/tracker_hits of the same event"
+  },
+  {
+   "name": "track_id",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": "0..N-1 per event; index used by reco/pfos.track_ids"
+  },
+  {
+   "name": "t",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "ns",
+   "note": "no time measurement: carries the seeding prior"
+  },
+  {
+   "name": "hit_outlier",
+   "type": "list<element: list<element: bool>>",
+   "nullable": false,
+   "unit": "",
+   "note": "same nesting as hit_ids"
+  },
+  {
+   "name": "cov_d0_d0",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*mm",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_d0_z0",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*mm",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_d0_phi",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_d0_theta",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_d0_qop",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*e/GeV",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_z0_z0",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*mm",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_z0_phi",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_z0_theta",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_z0_qop",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm*e/GeV",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_phi_phi",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "rad*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_phi_theta",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "rad*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_phi_qop",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "rad*e/GeV",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_theta_theta",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "rad*rad",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_theta_qop",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "rad*e/GeV",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "cov_qop_qop",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "e/GeV*e/GeV",
+   "note": "upper triangle; PSD"
+  },
+  {
+   "name": "chi2",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "ndf",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": "> 0"
+  },
+  {
+   "name": "n_measurements",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "n_outliers",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "n_holes",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "n_shared_hits",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": "v23: distinct non-outlier hits shared with another track of the same collection and event (computed in packaging)"
+  }
+ ]
+}

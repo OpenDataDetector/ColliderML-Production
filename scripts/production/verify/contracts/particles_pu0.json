@@ -1,0 +1,216 @@
+{
+ "object": "particles_pu0",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "particle_id",
+   "type": "list<element: uint64>",
+   "nullable": true,
+   "unit": "",
+   "note": "MCParticle index"
+  },
+  {
+   "name": "pdg_id",
+   "type": "list<element: int64>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "mass",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "energy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "charge",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "e",
+   "note": ""
+  },
+  {
+   "name": "vx",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "vy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "vz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "time",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "ns",
+   "note": ""
+  },
+  {
+   "name": "px",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "py",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "pz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "perigee_d0",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": "NaN allowed for neutral particles"
+  },
+  {
+   "name": "perigee_z0",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": "NaN allowed for neutral particles"
+  },
+  {
+   "name": "vertex_primary",
+   "type": "list<element: uint16>",
+   "nullable": true,
+   "unit": "",
+   "note": "0 = no vertex, 1 = hard scatter"
+  },
+  {
+   "name": "parent_id",
+   "type": "list<element: int64>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "primary",
+   "type": "list<element: bool>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "generator_status",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "simulator_status",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "color_a",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "color_b",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "parent_ids",
+   "type": "list<element: list<element: int64>>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "daughter_ids",
+   "type": "list<element: list<element: int64>>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "endpoint_x",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "endpoint_y",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "endpoint_z",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "endpoint_px",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "endpoint_py",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "endpoint_pz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  }
+ ]
+}

@@ -1,0 +1,76 @@
+{
+ "object": "calo_cells",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "detector",
+   "type": "list<element: uint8>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "cell_id",
+   "type": "list<element: uint64>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "energy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "x",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "y",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "z",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "time",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "ns",
+   "note": ""
+  },
+  {
+   "name": "contrib_particle_ids",
+   "type": "list<element: list<element: uint64>>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "contrib_energies",
+   "type": "list<element: list<element: float>>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  }
+ ]
+}

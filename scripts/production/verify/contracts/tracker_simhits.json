@@ -1,0 +1,118 @@
+{
+ "object": "tracker_simhits",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "true_x",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "true_y",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "true_z",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "true_time",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "ns",
+   "note": ""
+  },
+  {
+   "name": "tpx",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "tpy",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "tpz",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "tE",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "dE",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "particle_id",
+   "type": "list<element: uint64>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "hit_index",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "detector",
+   "type": "list<element: uint8>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "volume_id",
+   "type": "list<element: uint8>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "layer_id",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "surface_id",
+   "type": "list<element: uint32>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  }
+ ]
+}

@@ -1,0 +1,83 @@
+{
+ "object": "pfos",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "pfo_id",
+   "type": "list<element: uint32>",
+   "nullable": true,
+   "unit": "",
+   "note": "0..N-1"
+  },
+  {
+   "name": "pdg",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "charge",
+   "type": "list<element: int8>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "energy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "px",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "py",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "pz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": ""
+  },
+  {
+   "name": "goodness_of_pid",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "",
+   "note": "not filled by k4GaudiPandora (0)"
+  },
+  {
+   "name": "cluster_ids",
+   "type": "list<element: list<element: uint32>>",
+   "nullable": true,
+   "unit": "",
+   "note": "indices into calo_clusters"
+  },
+  {
+   "name": "track_ids",
+   "type": "list<element: list<element: uint32>>",
+   "nullable": true,
+   "unit": "",
+   "note": "indices = tracks.track_id"
+  }
+ ]
+}

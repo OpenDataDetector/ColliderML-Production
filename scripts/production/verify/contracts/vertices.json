@@ -1,0 +1,167 @@
+{
+ "object": "vertices",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "vertex_id",
+   "type": "list<element: uint16>",
+   "nullable": true,
+   "unit": "",
+   "note": "0..N-1, AMVF order"
+  },
+  {
+   "name": "x",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "y",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "z",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "cov_xx",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm^2",
+   "note": "> 0"
+  },
+  {
+   "name": "cov_xy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm^2",
+   "note": ""
+  },
+  {
+   "name": "cov_xz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm^2",
+   "note": ""
+  },
+  {
+   "name": "cov_yy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm^2",
+   "note": "> 0"
+  },
+  {
+   "name": "cov_yz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm^2",
+   "note": ""
+  },
+  {
+   "name": "cov_zz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm^2",
+   "note": "> 0; 3x3 PSD"
+  },
+  {
+   "name": "sum_pt2",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV^2",
+   "note": ""
+  },
+  {
+   "name": "track_weight_sum",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "truth_match_ratio",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "",
+   "note": "NaN for class 0 (diagnostic)"
+  },
+  {
+   "name": "contamination",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "",
+   "note": "NaN for class 0 (diagnostic)"
+  },
+  {
+   "name": "n_tracks",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": ">= 1"
+  },
+  {
+   "name": "truth_vertex_primary",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": "-1 for class 0 (diagnostic)"
+  },
+  {
+   "name": "truth_vertex_secondary",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": "-1 for class 0 (diagnostic)"
+  },
+  {
+   "name": "classification",
+   "type": "list<element: int8>",
+   "nullable": true,
+   "unit": "",
+   "note": "0 unknown, 1 clean, 2 merged, 3 split (ACTS, diagnostic)"
+  },
+  {
+   "name": "track_ids",
+   "type": "list<element: list<element: uint16>>",
+   "nullable": true,
+   "unit": "",
+   "note": "reco/tracks track_id of every track AMVF attached (any weight)"
+  },
+  {
+   "name": "track_weights",
+   "type": "list<element: list<element: float>>",
+   "nullable": true,
+   "unit": "",
+   "note": "AMVF weight per track_ids entry (NaN where AMVF returned a non-finite weight); n_tracks = count(weight > 0.1)"
+  },
+  {
+   "name": "truth_interaction",
+   "type": "list<element: int32>",
+   "nullable": true,
+   "unit": "",
+   "note": "vertex_primary of the position-matched reconstructable interaction, -1 none"
+  },
+  {
+   "name": "truth_interaction_dz",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": "z_reco - z_truth of that match, NaN if none; |dz| <= 0.1"
+  }
+ ]
+}

@@ -1,0 +1,181 @@
+{
+ "object": "tracker_hits",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "loc0",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "loc1",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "var_loc0",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm^2",
+   "note": "> 0"
+  },
+  {
+   "name": "var_loc1",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm^2",
+   "note": "> 0 for 2D measurements"
+  },
+  {
+   "name": "subspace",
+   "type": "list<element: uint8>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "x",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "y",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "z",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "detector",
+   "type": "list<element: uint8>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "volume_id",
+   "type": "list<element: uint8>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "layer_id",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "surface_id",
+   "type": "list<element: uint32>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "size_loc0",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "size_loc1",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "n_channels",
+   "type": "list<element: uint16>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "sum_activation",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "local_eta",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "local_phi",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "rad",
+   "note": ""
+  },
+  {
+   "name": "global_eta",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "global_phi",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "rad",
+   "note": ""
+  },
+  {
+   "name": "eta_angle",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "rad",
+   "note": ""
+  },
+  {
+   "name": "phi_angle",
+   "type": "list<element: float>",
+   "nullable": false,
+   "unit": "rad",
+   "note": ""
+  },
+  {
+   "name": "particle_ids",
+   "type": "list<element: list<element: uint64>>",
+   "nullable": true,
+   "unit": "",
+   "note": "MCParticle indices contributing to the measurement; no 0"
+  },
+  {
+   "name": "simhit_ids",
+   "type": "list<element: list<element: uint32>>",
+   "nullable": false,
+   "unit": "",
+   "note": "indices into truth/tracker_simhits of the same event"
+  }
+ ]
+}

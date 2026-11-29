@@ -1,0 +1,140 @@
+"""Shared helpers for the ColliderML v23 verifier (VERIFICATION_PLAN_v3_1 rules: pyarrow/numpy/uproot only,
+no import of production writers, converters or packagers).
+
+A check returns a Result: expected/examined/failed/skipped unit counts, the thresholds it used and up to 50
+failure details. pass = examined == expected and failed == 0 and skipped == 0.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+C_MM_PER_NS = 299.792458
+INVALID_ID = np.uint64(2**64 - 1)
+FNAME = re.compile(r"^(?P<prefix>.+)\.(?P<group>truth|reco)\.(?P<obj>[a-z_]+)\.events(?P<a>\d+)-(?P<b>\d+)\.parquet$")
+GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles": "truth",
+         "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco", "calo_cells": "reco",
+         "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}
+
+
+@dataclass
+class Result:
+    check: str
+    expected: int = 0
+    examined: int = 0
+    failed: int = 0
+    skipped: int = 0
+    thresholds: dict = field(default_factory=dict)
+    details: list = field(default_factory=list)
+    info: dict = field(default_factory=dict)
+
+    def fail(self, msg):
+        self.failed += 1
+        if len(self.details) < 50:
+            self.details.append(str(msg))
+
+    @property
+    def passed(self) -> bool:
+        return self.examined == self.expected and self.failed == 0 and self.skipped == 0
+
+    def to_dict(self):
+        return {"check": self.check, "pass": self.passed, "expected": self.expected, "examined": self.examined,
+                "failed": self.failed, "skipped": self.skipped, "thresholds": self.thresholds,
+                "details": self.details, "info": self.info}
+
+
+def sha256(path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 22), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def object_dir(cand: Path, obj: str) -> Path:
+    """Packaged layout <cand>/parquet/<group>/<obj> or <cand>/<group>/<obj>, else native <cand>/<obj>."""
+    for p in (Path(cand) / "parquet" / GROUP[obj] / obj, Path(cand) / GROUP[obj] / obj):
+        if p.is_dir():
+            return p
+    return Path(cand) / obj
+
+
+def shards(cand: Path, obj: str) -> list[Path]:
+    d = object_dir(cand, obj)
+    return sorted((p for p in d.glob("*.parquet") if not p.name.startswith(".")), key=_window_key)
+
+
+def _window_key(p: Path):
+    m = FNAME.match(p.name)
+    return (int(m["a"]), p.name) if m else (-1, p.name)
+
+
+def window_of(p: Path):
+    m = FNAME.match(p.name)
+    return (int(m["a"]), int(m["b"])) if m else None
+
+
+def read(path: Path, columns=None) -> pa.Table:
+    return pq.read_table(path, columns=columns)
+
+
+def read_object(cand: Path, obj: str, columns=None) -> pa.Table:
+    """All shards of an object, concatenated in window order (no sorting: order is checked separately)."""
+    fs = shards(cand, obj)
+    if not fs:
+        raise FileNotFoundError(f"{cand}: no {obj} shards")
+    return pa.concat_tables([read(f, columns) for f in fs])
+
+
+def by_event(table: pa.Table) -> dict[int, int]:
+    """event_id -> row index; raises on duplicates."""
+    ev = table.column("event_id").to_numpy().astype(np.int64)
+    if len(np.unique(ev)) != len(ev):
+        raise ValueError("duplicated event_id")
+    return {int(e): i for i, e in enumerate(ev)}
+
+
+def index_events(table: pa.Table):
+    """(event_id -> first row index, sorted list of duplicated event ids); never raises."""
+    ev = table.column("event_id").to_numpy().astype(np.int64)
+    idx, dups = {}, set()
+    for i, e in enumerate(ev.tolist()):
+        if e in idx:
+            dups.add(e)
+        else:
+            idx[e] = i
+    return idx, sorted(dups)
+
+
+def row(table: pa.Table, i: int, columns) -> dict:
+    return {c: table.column(c)[i].as_py() for c in columns}
+
+
+def write_results(results: list[Result], out: Path, meta: dict | None = None) -> dict:
+    out.parent.mkdir(parents=True, exist_ok=True)
+    doc = {"meta": meta or {}, "results": [r.to_dict() for r in results],
+           "all_pass": all(r.passed for r in results)}
+    out.write_text(json.dumps(doc, indent=1, default=str) + "\n")
+    return doc
+
+
+def git_rev(path: Path) -> str | None:
+    head = Path(path) / ".git"
+    try:
+        import subprocess
+        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
+                              text=True).stdout.strip() or None
+    except OSError:
+        return None
+
+
+def env_info() -> dict:
+    return {"host": os.uname().nodename, "pyarrow": pa.__version__, "numpy": np.__version__}

@@ -1,0 +1,55 @@
+{
+ "object": "calo_clusters",
+ "status": "draft",
+ "fields": [
+  {
+   "name": "event_id",
+   "type": "uint32",
+   "nullable": true,
+   "unit": "",
+   "note": "global event number = run * run_size + ddsim position; unique per object"
+  },
+  {
+   "name": "cluster_id",
+   "type": "list<element: uint32>",
+   "nullable": true,
+   "unit": "",
+   "note": "0..N-1"
+  },
+  {
+   "name": "energy",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "GeV",
+   "note": "> 0"
+  },
+  {
+   "name": "x",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "y",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "z",
+   "type": "list<element: float>",
+   "nullable": true,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "cell_ids",
+   "type": "list<element: list<element: uint64>>",
+   "nullable": true,
+   "unit": "",
+   "note": "calo_cells.cell_id values"
+  }
+ ]
+}
