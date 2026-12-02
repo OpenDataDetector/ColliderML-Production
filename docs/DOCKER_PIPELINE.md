@@ -167,6 +167,11 @@ in the step so far and includes the page cache.
   stage. The merging keeps about half of the MadGraph events, so
   `madgraph_generation` is asked for `events_factor` x N + `events_margin`
   events (4 x N + 10).
+- `madgraph_init_config_simple.yaml` and `madgraph_generation_config_simple.yaml`
+  hold the ttbar process of `pipeline-v0.3.0`, `p p > t t~` at NLO without
+  extra jets, which compiles in about 5 minutes. `colliderml` 0.5.2 and later
+  run them when the compiled FxFx process cannot be used.
+  `run_pipeline_docker.sh` always runs the FxFx process.
 - Both images are x86-64 only.
 - With Docker the output files belong to root.
 - Production runs (`run_stage.py`, `configs_production/`) do not use these

@@ -1,0 +1,36 @@
+# Docker pipeline, ttbar, simple process: p p > t t~ at NLO without extra jets
+# (the ttbar process of pipeline-v0.3.0). Compiling it takes about 5 minutes.
+# colliderml runs it when the compiled FxFx process (madgraph_init_config.yaml)
+# cannot be used, or when asked for it. Its events have fewer tracks than those
+# of the FxFx process and of the released samples.
+# Paths are container paths: /output is the output directory, /cache the cache directory.
+campaign: "docker_test"
+dataset: "ttbar"
+version: "v1_simple"                # its own process directory, next to the FxFx one
+stage: "madgraph_init"
+
+common:
+  output_base_dir: "/output"
+
+mg_model: "sm-no_b_mass"
+mg_definitions: []
+mg_generate_command: |
+  generate p p > t t~ [QCD]
+
+mg_base_path: "/opt/mg5"            # link to the MadGraph install, made by docker_stage_env.sh
+generation_scratch_dir: "/tmp/mg_scratch"
+
+card_customizations:
+  run_card:
+    "parton_shower": "PYTHIA8"
+    "ebeam1": 7000.0
+    "ebeam2": 7000.0
+    "ptj": 20.0
+
+  shower_card:
+    "Qcut": 40.0
+    "time_shower_me_corrections": "F"
+
+  pythia8_card: {}
+
+log_level: "INFO"
