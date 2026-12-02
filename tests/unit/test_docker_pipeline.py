@@ -199,6 +199,27 @@ def test_ttbar_uses_the_released_fxfx_process_and_asks_for_enough_events(tmp_pat
     assert "pythia_config.yaml 0 42 --events 3" in result.stdout
 
 
+def test_ttbar_simple_process_differs_from_the_fxfx_one_only_in_the_extra_jets():
+    # colliderml runs these when the compiled FxFx process cannot be used
+    def load(name):
+        return yaml.safe_load((CONFIGS / "ttbar" / name).read_text())
+
+    init, simple_init = load("madgraph_init_config.yaml"), load("madgraph_init_config_simple.yaml")
+    assert simple_init["mg_generate_command"].split("\n")[0] == init["mg_generate_command"].split("\n")[0]
+    assert "add process" not in simple_init["mg_generate_command"]
+    assert simple_init["version"] != init["version"]
+    for key in ("mg_generate_command", "version"):
+        init.pop(key), simple_init.pop(key)
+    assert simple_init == init
+    gen, simple_gen = load("madgraph_generation_config.yaml"), load("madgraph_generation_config_simple.yaml")
+    assert simple_gen["version"] == load("madgraph_init_config_simple.yaml")["version"]
+    assert "events_factor" not in simple_gen and "events_margin" not in simple_gen
+    assert simple_gen["events"] == load("pythia_config.yaml")["events"]
+    for key in ("version", "events", "events_factor", "events_margin"):
+        gen.pop(key, None), simple_gen.pop(key, None)
+    assert simple_gen == gen
+
+
 def test_saved_settings_that_are_not_numbers_are_refused(tmp_path):
     out = tmp_path / "out"
     first = _pipeline("--channel", "ttbar", "--output", str(out), "--cache", str(tmp_path / "c"),
