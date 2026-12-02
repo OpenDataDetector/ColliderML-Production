@@ -198,7 +198,12 @@ for name in EVENTS PILEUP; do
         echo "ERROR: $SETTINGS_FILE has ${name,,}='$value', not a non-negative integer" >&2
         exit 1
     fi
+    [ -n "$value" ] && printf -v "$name" '%d' "$((10#$value))"
 done
+if [ "$EVENTS" = 0 ]; then
+    echo "ERROR: events must be at least 1" >&2
+    exit 1
+fi
 if [ -z "$FROM_STAGE" ]; then
     printf 'channel=%s\nevents=%s\npileup=%s\nseed=%s\n' "$CHANNEL" "$EVENTS" "$PILEUP" "${SEED:-}" > "$SETTINGS_FILE"
 fi
@@ -212,7 +217,12 @@ if [ -f "$_mg_cfg" ]; then
     MG_EVENTS_MARGIN=$(sed -n 's/^events_margin: *\([^ #]*\).*/\1/p' "$_mg_cfg")
     MG_EVENTS_FACTOR=${MG_EVENTS_FACTOR:-1}
     MG_EVENTS_MARGIN=${MG_EVENTS_MARGIN:-0}
-    if ! [[ "$MG_EVENTS_FACTOR" =~ ^[0-9]+$ && "$MG_EVENTS_MARGIN" =~ ^[0-9]+$ ]]; then
+    # plain unquoted keys and plain decimals only, so that colliderml reads the same values
+    if grep -Eq '^[^#]*events_(factor|margin)' "$_mg_cfg" && grep -Ev '^\s*#' "$_mg_cfg" | grep -E 'events_(factor|margin)' | grep -Evq '^events_(factor|margin): *(0|[1-9][0-9]*) *(#.*)?$'; then
+        echo "ERROR: write events_factor and events_margin in $_mg_cfg as 'events_factor: <whole number>'" >&2
+        exit 1
+    fi
+    if ! [[ "$MG_EVENTS_FACTOR" =~ ^(0|[1-9][0-9]*)$ && "$MG_EVENTS_MARGIN" =~ ^(0|[1-9][0-9]*)$ ]]; then
         echo "ERROR: events_factor and events_margin in $_mg_cfg must be whole numbers" >&2
         exit 1
     fi
