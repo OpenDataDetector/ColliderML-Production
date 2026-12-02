@@ -199,6 +199,20 @@ def test_ttbar_uses_the_released_fxfx_process_and_asks_for_enough_events(tmp_pat
     assert "pythia_config.yaml 0 42 --events 3" in result.stdout
 
 
+def test_saved_settings_that_are_not_numbers_are_refused(tmp_path):
+    out = tmp_path / "out"
+    first = _pipeline("--channel", "ttbar", "--output", str(out), "--cache", str(tmp_path / "c"),
+                      "--runtime", "echo", "--events", "2")
+    assert first.returncode == 0, first.stderr
+    marker = tmp_path / "evaluated"
+    (out / "pipeline_settings").write_text(f"channel=ttbar\nevents=a[$(touch {marker})]\npileup=0\nseed=\n")
+    again = _pipeline("--channel", "ttbar", "--output", str(out), "--cache", str(tmp_path / "c"),
+                      "--runtime", "echo", "--from", "madgraph_generation")
+    assert again.returncode != 0
+    assert "not a non-negative integer" in again.stderr
+    assert not marker.exists()
+
+
 def test_ttbar_pythia_reads_the_madgraph_output_in_place():
     cfg = yaml.safe_load((CONFIGS / "ttbar" / "pythia_config.yaml").read_text())
     # madgraph_gen.py stages the unsplit file of run 0 here

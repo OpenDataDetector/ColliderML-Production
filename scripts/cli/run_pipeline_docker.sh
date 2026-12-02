@@ -191,9 +191,33 @@ if [ -n "$FROM_STAGE" ] && [ -f "$SETTINGS_FILE" ]; then
         esac
     done < "$SETTINGS_FILE"
 fi
+# The saved settings are text in the output directory: check them like the options.
+for name in EVENTS PILEUP; do
+    value="${!name}"
+    if [ -n "$value" ] && ! [[ "$value" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: $SETTINGS_FILE has ${name,,}='$value', not a non-negative integer" >&2
+        exit 1
+    fi
+done
 if [ -z "$FROM_STAGE" ]; then
     printf 'channel=%s\nevents=%s\npileup=%s\nseed=%s\n' "$CHANNEL" "$EVENTS" "$PILEUP" "${SEED:-}" > "$SETTINGS_FILE"
 fi
+
+# events_factor and events_margin of the MadGraph generation config (ttbar).
+MG_EVENTS_FACTOR=1
+MG_EVENTS_MARGIN=0
+_mg_cfg="$REPO_ROOT/$CONFIG_BASE/madgraph_generation_config.yaml"
+if [ -f "$_mg_cfg" ]; then
+    MG_EVENTS_FACTOR=$(sed -n 's/^events_factor: *\([^ #]*\).*/\1/p' "$_mg_cfg")
+    MG_EVENTS_MARGIN=$(sed -n 's/^events_margin: *\([^ #]*\).*/\1/p' "$_mg_cfg")
+    MG_EVENTS_FACTOR=${MG_EVENTS_FACTOR:-1}
+    MG_EVENTS_MARGIN=${MG_EVENTS_MARGIN:-0}
+    if ! [[ "$MG_EVENTS_FACTOR" =~ ^[0-9]+$ && "$MG_EVENTS_MARGIN" =~ ^[0-9]+$ ]]; then
+        echo "ERROR: events_factor and events_margin in $_mg_cfg must be whole numbers" >&2
+        exit 1
+    fi
+fi
+unset _mg_cfg
 
 # Arguments each stage script gets on top of --config/--output/--output-subdir/--seed.
 stage_args() {
@@ -203,12 +227,7 @@ stage_args() {
         madgraph_generation)
             # FxFx merging drops part of the events: ask MadGraph for
             # events_factor x N + events_margin (whole numbers in the config).
-            if [ -n "$EVENTS" ]; then
-                local cfg="$REPO_ROOT/$CONFIG_BASE/madgraph_generation_config.yaml" factor margin
-                factor=$(sed -n 's/^events_factor: *\([0-9][0-9]*\).*/\1/p' "$cfg")
-                margin=$(sed -n 's/^events_margin: *\([0-9][0-9]*\).*/\1/p' "$cfg")
-                echo --events $(( EVENTS * ${factor:-1} + ${margin:-0} ))
-            fi ;;
+            [ -n "$EVENTS" ] && echo --events $(( 10#$EVENTS * 10#$MG_EVENTS_FACTOR + 10#$MG_EVENTS_MARGIN )) ;;
         pythia_generation)
             echo "${events_arg[@]}" ${PILEUP:+--pileup "$PILEUP"} ;;
         simulation|digitization)
