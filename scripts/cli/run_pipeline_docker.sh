@@ -201,7 +201,14 @@ stage_args() {
     [ -n "$EVENTS" ] && events_arg=(--events "$EVENTS")
     case "$1" in
         madgraph_generation)
-            echo "${events_arg[@]}" ;;
+            # FxFx merging drops part of the events: ask MadGraph for
+            # events_factor x N + events_margin (whole numbers in the config).
+            if [ -n "$EVENTS" ]; then
+                local cfg="$REPO_ROOT/$CONFIG_BASE/madgraph_generation_config.yaml" factor margin
+                factor=$(sed -n 's/^events_factor: *\([0-9][0-9]*\).*/\1/p' "$cfg")
+                margin=$(sed -n 's/^events_margin: *\([0-9][0-9]*\).*/\1/p' "$cfg")
+                echo --events $(( EVENTS * ${factor:-1} + ${margin:-0} ))
+            fi ;;
         pythia_generation)
             echo "${events_arg[@]}" ${PILEUP:+--pileup "$PILEUP"} ;;
         simulation|digitization)

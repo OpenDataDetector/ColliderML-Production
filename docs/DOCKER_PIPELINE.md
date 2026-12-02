@@ -115,6 +115,8 @@ local disk where possible.
 
 Measured on 2026-11-27 on one Perlmutter CPU node (AMD EPYC 7763) with
 podman-hpc, output on CFS, Geant4 cache in place, at commit `c4b6493`.
+These numbers are for the ttbar process without extra jets of
+`pipeline-v0.3.0`.
 
 | Stage | ttbar, 10 events, no pile-up | ttbar, 2 events, pile-up 200 |
 |---|--:|--:|
@@ -158,8 +160,13 @@ in the step so far and includes the page cache.
 
 - One run (`runs/0`) per output directory, one parquet file per table.
 - Not yet run with Docker or plain Podman: every test used podman-hpc.
-- The ttbar process is `p p > t t~` at NLO without extra jets. The released
-  samples use FxFx-merged multi-jet matrix elements.
+- The ttbar process is `p p > t t~` with up to two extra jets at NLO, FxFx
+  merged, as in the released samples (from `pipeline-v0.3.1`; before, it had no
+  extra jets). Compiling it in `madgraph_init` takes hours. The `colliderml`
+  library downloads a copy compiled in the pinned sim image and skips that
+  stage. The merging keeps about half of the MadGraph events, so
+  `madgraph_generation` is asked for `events_factor` x N + `events_margin`
+  events (4 x N + 10).
 - Both images are x86-64 only.
 - With Docker the output files belong to root.
 - Production runs (`run_stage.py`, `configs_production/`) do not use these
