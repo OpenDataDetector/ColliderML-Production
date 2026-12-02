@@ -8,7 +8,12 @@ stage: "madgraph_generation"
 common:
   output_base_dir: "/output"
 
-events: 10
+# FxFx merging keeps about 40-55% of the generated events (37% to 58% seen), so
+# the generation asks for events_factor x the events of the run + events_margin
+# (run_pipeline_docker.sh and colliderml apply this to --events). 50 = 4 x 10 + 10.
+events: 50
+events_factor: 4
+events_margin: 10
 seed: 42
 
 mg_base_path: "/opt/mg5"            # link to the MadGraph install, made by docker_stage_env.sh

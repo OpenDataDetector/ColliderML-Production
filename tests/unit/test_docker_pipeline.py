@@ -181,6 +181,24 @@ def test_run_id_must_be_a_plain_name():
     assert "RUN_ID must be a plain name" in result.stderr
 
 
+def test_ttbar_uses_the_released_fxfx_process_and_asks_for_enough_events(tmp_path):
+    init = yaml.safe_load((CONFIGS / "ttbar" / "madgraph_init_config.yaml").read_text())
+    released = yaml.safe_load(
+        (REPO / "configs_production" / "full_pileup" / "ttbar" / "madgraph_init_config.yaml").read_text())
+    assert init["mg_generate_command"] == released["mg_generate_command"]
+    assert init["mg_model"] == released["mg_model"]
+    for card in ("run_card", "shower_card"):
+        assert init["card_customizations"][card] == released["card_customizations"][card]
+    gen = yaml.safe_load((CONFIGS / "ttbar" / "madgraph_generation_config.yaml").read_text())
+    pythia = yaml.safe_load((CONFIGS / "ttbar" / "pythia_config.yaml").read_text())
+    assert gen["events"] == gen["events_factor"] * pythia["events"] + gen["events_margin"]
+    result = _pipeline("--channel", "ttbar", "--output", str(tmp_path / "out"), "--cache",
+                       str(tmp_path / "cache"), "--runtime", "echo", "--events", "3")
+    assert result.returncode == 0, result.stderr
+    assert "madgraph_generation_config.yaml 0 42 --events 22" in result.stdout
+    assert "pythia_config.yaml 0 42 --events 3" in result.stdout
+
+
 def test_ttbar_pythia_reads_the_madgraph_output_in_place():
     cfg = yaml.safe_load((CONFIGS / "ttbar" / "pythia_config.yaml").read_text())
     # madgraph_gen.py stages the unsplit file of run 0 here

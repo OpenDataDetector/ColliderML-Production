@@ -1,4 +1,6 @@
-# Docker pipeline, ttbar: MadGraph process p p > t t~ at NLO (no extra jets)
+# Docker pipeline, ttbar: MadGraph process p p > t t~ + 0, 1, 2 jets at NLO, FxFx merged.
+# The generator settings of the released ttbar samples (configs_production/full_pileup/ttbar).
+# Compiling it takes hours; colliderml downloads a copy compiled in the pinned sim image.
 # Paths are container paths: /output is the output directory, /cache the cache directory.
 campaign: "docker_test"
 dataset: "ttbar"
@@ -12,6 +14,8 @@ mg_model: "sm-no_b_mass"
 mg_definitions: []
 mg_generate_command: |
   generate p p > t t~ [QCD]
+  add process p p > t t~ j [QCD]
+  add process p p > t t~ j j [QCD]
 
 mg_base_path: "/opt/mg5"            # link to the MadGraph install, made by docker_stage_env.sh
 generation_scratch_dir: "/tmp/mg_scratch"
@@ -24,7 +28,7 @@ card_customizations:
     "ptj": 20.0
 
   shower_card:
-    "Qcut": 40.0
+    "Qcut": 40.0                    # FxFx merging scale
     "time_shower_me_corrections": "F"
 
   pythia8_card: {}
