@@ -252,6 +252,9 @@ def test_reconcile_one_pass_clears_tmp_of_a_stale_chunk_lock(mini, monkeypatch):
     live_tmp.write_text("partial")
     (pd / "chunk0.lock").write_text(json.dumps({"host": "nidX", "pid": 1, "slurm_job_id": "777"}))
     monkeypatch.setattr(vc, "live_jobs", lambda: {"777"})
+    # reconcile re-queries each lock's job with squeue before unlocking; without Slurm (CI) the answer is None,
+    # which keeps the lock, so give it the same view of the queue as live_jobs.
+    monkeypatch.setattr(vc, "_job_running", lambda jid: str(jid) == "777")
     assert vc.reconcile(rec, "full_pileup", apply=True, purge_failed=False) == 0
     assert not tmp.exists() and not (pd / "chunk1.lock").exists()
     assert json.loads((pd / "chunk1_attempt1.json").read_text())["status"] == "interrupted"
