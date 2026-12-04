@@ -1,0 +1,39 @@
+name: pipeline tests
+
+# Runs the pipeline unit and regression tests (tests/unit, tests/regression).
+# The regression tests that compare real parquet outputs skip unless
+# COLLIDERML_V1_PARQUET_DIR / COLLIDERML_ACTSNATIVE_PARQUET_DIR point at data,
+# so here they skip cleanly.
+
+on:
+  pull_request:
+    branches:
+      - public/pipeline-0.3
+  push:
+    branches:
+      - public/pipeline-0.3
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: tests/requirements.txt
+
+      - name: Install test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r tests/requirements.txt
+
+      - name: Run pytest
+        run: pytest tests/unit tests/regression -q -rs
