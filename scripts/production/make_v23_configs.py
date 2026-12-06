@@ -9,6 +9,8 @@ v23 = v22 rerun from the tracking stage with (Daniel, 2026-11-21):
     PU0 runs 0-7 and PU200 runs 0-15 from v20, PU200 runs 16-1562 from v22;
   * AMVF primary vertexing, packaged as reco/vertices;
   * packaging: rows sorted by event_id (D3), n_shared_hits from hit_ids,
+    Release 1 detector codes for the tracker volumes, tracker_simhits.hit_index and the tracker_hits
+    cluster-direction columns filled, schema_version in every footer, zero-padded shard names (Daniel 2026-12-06),
     generator_particles and vertices packaged, PU200 1000 chunks of 100 (events 0-99,999);
   * a provenance record per run and stage, commit must be on a pushed branch,
     .git_commit_success written by the packaging stage only;
@@ -81,7 +83,8 @@ PROVENANCE = {
         "  outputs: [digi_provenance.json, timing.csv, sim_with_tracks.root, measurements.root, particles.root,\n"
         "            tracksummary_ambi.root, tracksummary_truth.root, performance_vertexing.root,\n"
         "            'tracker_hits/*.parquet', 'tracker_simhits/*.parquet', 'particles/*.parquet',\n"
-        "            'tracks/*.parquet', 'truth_tracks/*.parquet', vertex_track_links.csv]\n"
+        "            'tracks/*.parquet', 'truth_tracks/*.parquet', vertex_track_links.csv,\n"
+        "            tracker_surfaces.csv]\n"
         "  container_json: digi_provenance.json   # field and seed read-back written inside the container\n"
     ),
     "pandora": (
@@ -130,10 +133,14 @@ TRACKING_EXTRA = (
     "vertexing: true               # AMVF on the ambiguity-resolved tracks -> performance_vertexing.root -> reco/vertices\n"
     "vertexing_write_track_info: true\n"
     "vertexing_track_links: true      # vertex -> track_id and AMVF weight (VertexTrackLinkWriter, v23 sim image)\n"
+    "output_tracker_surfaces: true    # tracker_surfaces.csv (frame, thickness, pitch per surface) for the packaged hit angles\n"
     "digitization_seed_replay_required: true\n"
     "digitization_seed_replay:     # D2: the seed string each run had in the version v23 replaces\n"
     "{replay}"
 )
+
+
+SCHEMA_VERSION = "colliderml-release2-v23.1"   # = postprocessing/utils/tracker_tables.SCHEMA_VERSION
 
 
 V1_TRUTH = "/global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/parquet/truth/particles"
@@ -216,6 +223,11 @@ def build(src, dst, kind, base):
             "drop_columns:                  # P-D3: no time measurement in the geometric digitisation\n"
             "  tracker_hits: [time, var_time]   # true times: truth/tracker_simhits true_time\n"
             "shared_hits_from_hit_ids: true # n_shared_hits recomputed per event from hit_ids (ACTS leaves it 0)\n"
+            "tracker_detector_codes: true   # Daniel 2026-12-06 (5a): Release 1 detector code per tracker volume (0-8)\n"
+            "fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time\n"
+            "hit_angles: true               # 5b: tracker_hits cluster-direction columns, from <run>/tracker_surfaces.csv\n"
+            f"schema_version: \"{SCHEMA_VERSION}\"   # 5c: footer keys schema_version, table, column_notes\n"
+            "event_digits: 7                # 5c: zero-padded shard names (events0000000-0000999; PU0 ids reach 1,279,999)\n"
         )
         if campaign == "full_pileup":
             # D8 (Daniel 2026-11-28): truth/particles is produced, not carried: the Release 1 rows unchanged plus

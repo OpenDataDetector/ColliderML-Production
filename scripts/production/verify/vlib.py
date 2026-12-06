@@ -20,6 +20,23 @@ import pyarrow.parquet as pq
 C_MM_PER_NS = 299.792458
 INVALID_ID = np.uint64(2**64 - 1)
 FNAME = re.compile(r"^(?P<prefix>.+)\.(?P<group>truth|reco)\.(?P<obj>[a-z_]+)\.events(?P<a>\d+)-(?P<b>\d+)\.parquet$")
+# Detector code of each ODD tracker volume_id (verifier's own copy; the writers' table is
+# postprocessing/utils/tracker_tables.py). v23 (Daniel 2026-12-06, 5a): the Release 1 codes. v20-v22: 6, 7, 8 for
+# the pixel volumes and 255 for the six strip volumes.
+TRACKER_DETECTOR_RELEASE1 = {16: 0, 17: 1, 18: 2, 23: 3, 24: 4, 25: 5, 28: 6, 29: 7, 30: 8}
+TRACKER_DETECTOR_V22 = {16: 6, 17: 7, 18: 8, 23: 255, 24: 255, 25: 255, 28: 255, 29: 255, 30: 255}
+HIT_INDEX_UNSET = 65535
+ANGLE_COLUMNS = ("local_eta", "local_phi", "global_eta", "global_phi", "eta_angle", "phi_angle")
+EVENT_DIGITS = 7   # v23 (Daniel 2026-12-06, 5c): every shard named after the release is events<7 digits>-<7 digits>
+                   # (the packager's config key event_digits; a unit test binds the two). A carried shard that
+                   # is read under its parent's own name (another prefix) keeps that name. FNAME reads both forms.
+# Carried objects whose shards are links to files of a parent version and therefore cannot carry the v23 footer
+# keys (schema_version, table). Named one by one with the reason; any other carried object without the footer
+# fails the schema check.
+FOOTER_EXEMPT_CARRIED = {
+    "particles": "PU0 truth/particles: links (v23 name, zero-padded) to the hard_scatter v21 files, whose bytes "
+                 "are frozen in the launch record; a link cannot carry the v23 footer keys",
+}
 GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles": "truth",
          "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco", "calo_cells": "reco",
          "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}
@@ -57,6 +74,11 @@ def sha256(path) -> str:
         for b in iter(lambda: f.read(1 << 22), b""):
             h.update(b)
     return h.hexdigest()
+
+
+def shard_name(prefix: str, obj: str, a: int, b: int, digits: int = EVENT_DIGITS) -> str:
+    """Canonical name of a produced shard: <prefix>.<group>.<obj>.events<a>-<b>.parquet, zero-padded."""
+    return f"{prefix}.{GROUP[obj]}.{obj}.events{a:0{digits}d}-{b:0{digits}d}.parquet"
 
 
 def object_dir(cand: Path, obj: str) -> Path:

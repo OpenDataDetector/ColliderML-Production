@@ -1,6 +1,8 @@
 {
  "object": "particles_pu0",
  "status": "draft",
+ "schema_version": "colliderml-release2-v23.1",
+ "carried": "PU0 truth/particles is carried: each v23 shard is a link, under the v23 name with the zero-padded event range, to the hard_scatter v21 file of the same events. The files have no schema_version, table or column_notes footer keys (the one exception of the schema check, vlib.FOOTER_EXEMPT_CARRIED); columns and units are those of this contract.",
  "fields": [
   {
    "name": "event_id",
