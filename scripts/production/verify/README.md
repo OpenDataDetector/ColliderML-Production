@@ -44,8 +44,9 @@ after the release, produced or carried; only a carried shard read under its pare
 every shard, with one named exception, `vlib.FOOTER_EXEMPT_CARRIED`: the carried PU0 truth/particles, which are
 links to the v21 files (stated in `contracts/particles_pu0.json`, key `carried`); any other carried object without
 the footer fails. New check `tracker_columns` (detector equal to the Release 1 code of the hit's volume_id,
-`hit_index` 0..n-1 per particle in true_time order, the six cluster-direction columns of tracker_hits finite and
-not all 0), mandatory in the chunk coverage when a tracker table is among the objects. `identity` takes
+`hit_index` 0..n-1 per particle in true_time order, the six cluster-shape columns of tracker_hits finite, not
+all 0 and in the ranges of the ATLAS dump definitions: local_eta < 0, local_phi in [0, pi/2], eta_angle and
+phi_angle in (0, pi/2]), mandatory in the chunk coverage when a tracker table is among the objects. `identity` takes
 `recoded=checks.V23_RECODED_VS_V22` for the comparison of v23 native tables with v22: the `detector` column of
 tracker_hits and tracker_simhits is named, and checked on both sides (v22 codes in the reference, Release 1
 codes in the candidate), every other column must be identical. Contracts regenerated (notes, `schema_version`).

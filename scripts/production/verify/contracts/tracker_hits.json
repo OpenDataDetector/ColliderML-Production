@@ -127,42 +127,42 @@
    "type": "list<element: float>",
    "nullable": false,
    "unit": "",
-   "note": "cluster direction L = (size_loc0 * pitch0, size_loc1 * pitch1, thickness) in the surface frame (u = loc0, v = loc1, n = u x v): asinh(L_n / hypot(L_u, L_v)); > 0"
+   "note": "ATLAS GNN dump definition (athena DumpObjects.cxx): E = size_loc1 * pitch1, P = size_loc0 * pitch0, T = thickness; log(tan(theta/2)), cos(theta) = T / |(E, P, T)|; < 0"
   },
   {
    "name": "local_phi",
    "type": "list<element: float>",
    "nullable": false,
    "unit": "rad",
-   "note": "atan2(L_v, L_u); in [0, pi/2]"
+   "note": "atan2(P, E); in [0, pi/2]"
   },
   {
    "name": "global_eta",
    "type": "list<element: float>",
    "nullable": false,
    "unit": "",
-   "note": "pseudorapidity of L rotated to the global frame"
+   "note": "log(tan(theta/2)) of G = E * phi_axis + P * eta_axis + T * normal (ATLAS axis directions, eta extent along the phi axis as in the ATLAS dump)"
   },
   {
    "name": "global_phi",
    "type": "list<element: float>",
    "nullable": false,
    "unit": "rad",
-   "note": "azimuth of L rotated to the global frame"
+   "note": "atan2(G_y, G_x)"
   },
   {
    "name": "eta_angle",
    "type": "list<element: float>",
    "nullable": false,
    "unit": "rad",
-   "note": "atan2(d.n, d.v), d = unit vector from the origin to the hit"
+   "note": "atan2(T, P); in (0, pi/2]"
   },
   {
    "name": "phi_angle",
    "type": "list<element: float>",
    "nullable": false,
    "unit": "rad",
-   "note": "atan2(d.n, d.u), d = unit vector from the origin to the hit"
+   "note": "atan2(T, E); in (0, pi/2]"
   },
   {
    "name": "particle_ids",

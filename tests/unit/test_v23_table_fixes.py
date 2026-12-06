@@ -1,5 +1,5 @@
 """v23 table fixes (Daniel 2026-12-06, decisions 5a, 5b, 5c): Release 1 detector codes for the tracker volumes,
-tracker_simhits.hit_index, the tracker_hits cluster-direction columns, footer metadata, zero-padded shard names
+tracker_simhits.hit_index, the tracker_hits cluster-shape columns, footer metadata, zero-padded shard names
 and the readers of those names."""
 import ast
 import hashlib
@@ -135,10 +135,48 @@ def _surfaces(tmp_path, rows):
     return p
 
 
-# a barrel-like module at x = 100: u = +y, v = +z, n = u x v = +x; thickness 0.2, pitch 0.1 x 0.5
+# a barrel-like module at x = 100 with the ODD barrel axes: u = +y (increasing phi), v = +z, n = u x v = +x (+r);
+# thickness 0.2, pitch 0.1 x 0.5
 BARREL = [17, 2, 5, 100.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.1, 0.5]
-# an endcap-like module at z = 500: u = +x, v = +y, n = +z
-ENDCAP = [18, 4, 9, 50.0, 0.0, 500.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.125, 0.05, 0.05]
+# a disk module at (50, 0, 500) with the ODD pixel disk axes: u = -y (decreasing phi), v = +x (+r), n = u x v = +z
+ENDCAP = [18, 4, 9, 50.0, 0.0, 500.0, 0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.125, 0.05, 0.05]
+# the same disk module with the other ODD disk orientation: u = +y, v = +x, n = -z
+ENDCAP_FLIPPED = [18, 4, 9, 50.0, 0.0, 500.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, -1.0, 0.125, 0.05, 0.05]
+# a long-strip barrel module: one bin of 108 mm along loc1
+LONG_STRIP = [29, 2, 7, 0.0, 700.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.25, 0.1, 108.0]
+
+
+def _athena_dump(size0, size1, row):
+    """Scalar transcription of athena DumpObjects.cxx (380b17f3c5) lines 483-492 and 607-637 for one cluster:
+    cell extents from the first and last cell, the (eta, phi, depth) local vector, element->globalPosition()
+    with the reco frame (phi, eta, depth) and the athena axis directions."""
+    c, u, v, n = (np.array(row[i:i + 3]) for i in (3, 6, 9, 12))
+    thickness, phi_pitch, eta_pitch = row[15], row[16], row[17]
+    r = np.array([c[0], c[1], 0.0]) / np.hypot(c[0], c[1])
+    barrel = abs(v[2]) >= 0.5
+    phi_ax = u if u @ np.array([-r[1], r[0], 0.0]) >= 0 else -u
+    eta_ax = v if v @ (np.array([0.0, 0.0, 1.0]) if barrel else r) >= 0 else -v
+    normal = n if n @ (r if barrel else np.array([0.0, 0.0, -1.0])) >= 0 else -n
+    start = np.array([0.0 - 0.5 * eta_pitch, 0.0 - 0.5 * phi_pitch, -0.5 * thickness])
+    end = np.array([(size1 - 1) * eta_pitch + 0.5 * eta_pitch, (size0 - 1) * phi_pitch + 0.5 * phi_pitch,
+                    0.5 * thickness])
+    loc = end - start
+    transform = np.stack([phi_ax, eta_ax, normal], axis=1)
+    direction = transform @ end - transform @ start
+
+    def sph(a):
+        return np.log(np.tan(0.5 * np.arccos(a[2] / np.linalg.norm(a)))), np.arctan2(a[1], a[0])
+
+    (le, lp), (ge, gp) = sph(loc), sph(direction)
+    return {"local_eta": le, "local_phi": lp, "global_eta": ge, "global_phi": gp,
+            "phi_angle": np.arctan2(direction @ normal, direction @ phi_ax),
+            "eta_angle": np.arctan2(direction @ normal, direction @ eta_ax)}
+
+
+def _one(s, row, size0, size1):
+    a = ha.compute(s, np.array([row[0]], np.uint8), np.array([row[1]], np.uint16), np.array([row[2]], np.uint32),
+                   np.array([size0], np.uint16), np.array([size1], np.uint16))
+    return {c: float(v[0]) for c, v in a.items()}
 
 
 def test_surface_table_roundtrip_and_validation(tmp_path):
@@ -157,24 +195,65 @@ def test_surface_table_roundtrip_and_validation(tmp_path):
         ha.read_surfaces(tmp_path / "c" / ha.SURFACES_NAME)
 
 
-def test_angles_of_a_known_module(tmp_path):
+def test_angles_of_a_barrel_module_follow_the_atlas_dump(tmp_path):
     s = ha.read_surfaces(_surfaces(tmp_path, [BARREL, ENDCAP]))
-    a = ha.compute(s, np.array([17, 18], np.uint8), np.array([2, 4], np.uint16), np.array([5, 9], np.uint32),
-                   np.array([2, 1], np.uint16), np.array([4, 3], np.uint16),
-                   np.array([100.0, 50.0], np.float32), np.array([0.0, 0.0], np.float32), np.array([100.0, 500.0], np.float32))
-    # barrel: L = (2 * 0.1, 4 * 0.5, 0.2) along (u, v, n) = (0.2, 2.0, 0.2); G = (n, u, v) components (0.2, 0.2, 2.0)
-    assert a["local_eta"][0] == pytest.approx(np.arcsinh(0.2 / np.hypot(0.2, 2.0)), rel=1e-6)
-    assert a["local_phi"][0] == pytest.approx(np.arctan2(2.0, 0.2), rel=1e-6)
-    assert a["global_eta"][0] == pytest.approx(np.arcsinh(2.0 / np.hypot(0.2, 0.2)), rel=1e-6)
-    assert a["global_phi"][0] == pytest.approx(np.pi / 4, rel=1e-6)
-    # hit at (100, 0, 100): d = (1, 0, 1) / sqrt 2 -> d.n = d.v, d.u = 0
-    assert a["phi_angle"][0] == pytest.approx(np.pi / 2, rel=1e-6)
-    assert a["eta_angle"][0] == pytest.approx(np.pi / 4, rel=1e-6)
-    # endcap: hit at (50, 0, 500): d.n = 500, d.u = 50, d.v = 0
-    assert a["phi_angle"][1] == pytest.approx(np.arctan2(500.0, 50.0), rel=1e-6)
-    assert a["eta_angle"][1] == pytest.approx(np.pi / 2, rel=1e-6)
-    assert a["local_eta"][1] == pytest.approx(np.arcsinh(0.125 / np.hypot(0.05, 0.15)), rel=1e-6)
+    a = _one(s, BARREL, 2, 4)
+    # E = 4 * 0.5 = 2.0 (eta, along z), P = 2 * 0.1 = 0.2 (phi), T = 0.2
+    assert a["local_eta"] == pytest.approx(-np.arcsinh(0.2 / np.hypot(2.0, 0.2)), rel=1e-6)
+    assert a["local_phi"] == pytest.approx(np.arctan2(0.2, 2.0), rel=1e-6)
+    # G = E * phi_axis + P * eta_axis + T * normal = 2.0 * y + 0.2 * z + 0.2 * x: the eta extent along the phi axis
+    assert a["global_phi"] == pytest.approx(np.arctan2(2.0, 0.2), rel=1e-6)
+    assert a["global_eta"] == pytest.approx(-np.arcsinh(0.2 / np.hypot(0.2, 2.0)), rel=1e-6)
+    assert a["phi_angle"] == pytest.approx(np.arctan2(0.2, 2.0), rel=1e-6)
+    assert a["eta_angle"] == pytest.approx(np.pi / 4, rel=1e-6)
+
+
+def test_angles_of_a_disk_module_use_the_atlas_axis_directions(tmp_path):
+    s = ha.read_surfaces(_surfaces(tmp_path, [ENDCAP]))
+    a = _one(s, ENDCAP, 1, 3)
+    # E = 0.15 (along r), P = 0.05, T = 0.125; ATLAS axes: phi = +y, eta = +r = +x, normal = -z
+    assert a["local_eta"] == pytest.approx(-np.arcsinh(0.125 / np.hypot(0.15, 0.05)), rel=1e-6)
+    assert a["local_phi"] == pytest.approx(np.arctan2(0.05, 0.15), rel=1e-6)
+    # G = (0.05, 0.15, -0.125)
+    assert a["global_phi"] == pytest.approx(np.arctan2(0.15, 0.05), rel=1e-6)
+    assert a["global_eta"] == pytest.approx(np.arcsinh(0.125 / np.hypot(0.05, 0.15)), rel=1e-6)
+    assert a["phi_angle"] == pytest.approx(np.arctan2(0.125, 0.15), rel=1e-6)
+    assert a["eta_angle"] == pytest.approx(np.arctan2(0.125, 0.05), rel=1e-6)
+    # the ODD orientation of the module does not change any column
+    (tmp_path / "f").mkdir()
+    b = _one(ha.read_surfaces(_surfaces(tmp_path / "f", [ENDCAP_FLIPPED])), ENDCAP_FLIPPED, 1, 3)
+    assert b == pytest.approx(a, rel=1e-6)
+
+
+def test_single_cell_and_long_strip_clusters(tmp_path):
+    s = ha.read_surfaces(_surfaces(tmp_path, [BARREL, LONG_STRIP]))
+    a = _one(s, BARREL, 1, 1)               # one cell: the extent of one cell, E = 0.5, P = 0.1
+    assert a["phi_angle"] == pytest.approx(np.arctan2(0.2, 0.5), rel=1e-6)
+    assert a["eta_angle"] == pytest.approx(np.arctan2(0.2, 0.1), rel=1e-6)
+    b = _one(s, LONG_STRIP, 3, 1)           # E = the strip length, P = 0.3
+    assert b["phi_angle"] == pytest.approx(np.arctan2(0.25, 108.0), rel=1e-6)
+    assert b["eta_angle"] == pytest.approx(np.arctan2(0.25, 0.3), rel=1e-6)
+    assert b["local_phi"] == pytest.approx(np.arctan2(0.3, 108.0), rel=1e-6)
+    with pytest.raises(RuntimeError, match="cluster size 0"):
+        _one(s, BARREL, 0, 1)
+
+
+def test_angles_equal_the_athena_transcription(tmp_path):
+    rows = [BARREL, ENDCAP, LONG_STRIP]
+    s = ha.read_surfaces(_surfaces(tmp_path, rows))
+    rng = np.random.default_rng(3)
+    for _ in range(40):
+        row = rows[rng.integers(0, 3)]
+        size0, size1 = (int(x) for x in rng.integers(1, 12, 2))
+        if row is LONG_STRIP:
+            size1 = 1
+        got, want = _one(s, row, size0, size1), _athena_dump(size0, size1, row)
+        for c in ha.ANGLE_COLUMNS:
+            assert got[c] == pytest.approx(want[c], rel=1e-5, abs=1e-6), (c, row[0], size0, size1)
+    a = ha.compute(s, *(np.array(x) for x in ([17, 18, 29], [2, 4, 2], [5, 9, 7], [3, 2, 4], [2, 5, 1])))
     assert all(v.dtype == np.float32 for v in a.values())
+    assert (a["local_eta"] < 0).all() and ((a["local_phi"] >= 0) & (a["local_phi"] <= np.pi / 2)).all()
+    assert all(((a[c] > 0) & (a[c] <= np.pi / 2)).all() for c in ("eta_angle", "phi_angle"))
 
 
 def test_angles_blocked_computation_equals_one_block(tmp_path):
@@ -184,7 +263,7 @@ def test_angles_blocked_computation_equals_one_block(tmp_path):
     pick = rng.integers(0, 2, n)
     args = (np.where(pick, 18, 17).astype(np.uint8), np.where(pick, 4, 2).astype(np.uint16),
             np.where(pick, 9, 5).astype(np.uint32), rng.integers(1, 9, n).astype(np.uint16),
-            rng.integers(1, 9, n).astype(np.uint16), *(rng.normal(0, 300, n).astype(np.float32) for _ in range(3)))
+            rng.integers(1, 9, n).astype(np.uint16))
     a, b = ha.compute(s, *args, block=10), ha.compute(s, *args)
     assert all(np.array_equal(a[c], b[c]) for c in ha.ANGLE_COLUMNS)
 

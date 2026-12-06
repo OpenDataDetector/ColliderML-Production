@@ -75,8 +75,8 @@ def event_payload(e):
             "x": sim["true_x"], "y": sim["true_y"], "z": sim["true_z"], "detector": sim["detector"],
             "volume_id": sim["volume_id"], "layer_id": sim["layer_id"], "surface_id": sim["surface_id"],
             "size_loc0": [1] * nh, "size_loc1": [1] * nh, "n_channels": [1] * nh, "sum_activation": [1.0] * nh,
-            "local_eta": [1.2] * nh, "local_phi": [0.7] * nh, "global_eta": [0.3] * nh, "global_phi": [-2.0] * nh,
-            "eta_angle": [1.5] * nh, "phi_angle": [-1.4] * nh,
+            "local_eta": [-1.2] * nh, "local_phi": [0.7] * nh, "global_eta": [0.3] * nh, "global_phi": [-2.0] * nh,
+            "eta_angle": [1.5] * nh, "phi_angle": [0.4] * nh,
             "particle_ids": [[p] for p in sim["particle_id"]], "simhit_ids": [[i] for i in range(nh)]}
     if e == SPARSE:
         tr_hits = []
@@ -412,6 +412,14 @@ def m_local_phi_range(c):
     _set_hits(c, "tracker_hits", "local_phi", lambda v: [-0.2] + v[1:])
 
 
+def m_local_eta_sign(c):
+    _set_hits(c, "tracker_hits", "local_eta", lambda v: [-x for x in v])
+
+
+def m_phi_angle_signed(c):
+    _set_hits(c, "tracker_hits", "phi_angle", lambda v: [-0.4] + v[1:])
+
+
 MUTATIONS = [  # name, function, check that must fail, substring that must appear in its details
     ("unpadded_event_range", m_unpadded_name, "inventory", "not zero-padded"),
     ("footer_without_schema_version", m_no_schema_version, "schema", "footer metadata"),
@@ -425,6 +433,8 @@ MUTATIONS = [  # name, function, check that must fail, substring that must appea
     ("angle_column_all_zero", m_angle_all_zero, "tracker_columns", "is 0 for every hit"),
     ("angle_nan", m_angle_nan, "tracker_columns", "not finite"),
     ("local_phi_out_of_range", m_local_phi_range, "tracker_columns", "local_phi outside"),
+    ("local_eta_positive", m_local_eta_sign, "tracker_columns", "local_eta >= 0"),
+    ("phi_angle_negative", m_phi_angle_signed, "tracker_columns", "phi_angle outside"),
     ("missing_shard", m_missing_shard, "inventory", "has 0 files"),
     ("dotfile_left", m_dotfile, "inventory", "dotfile"),
     ("non_canonical_name", m_bad_name, "inventory", "non-canonical"),

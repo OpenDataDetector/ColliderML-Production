@@ -605,8 +605,9 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
         volume);
       * tracker_simhits: hit_index is 0..n-1 over the simhits of one particle_id of the event, in non-decreasing
         true_time; 65535 exactly for the simhits without particle_id;
-      * tracker_hits: the six cluster-direction columns are finite, local_eta > 0, local_phi in [0, pi/2],
-        |eta_angle| and |phi_angle| <= pi, and in an event with hits none of the six columns is 0 for every hit."""
+      * tracker_hits: the six cluster-shape columns (ATLAS dump definitions, postprocessing/utils/hit_angles.py)
+        are finite, local_eta < 0, local_phi in [0, pi/2], eta_angle and phi_angle in (0, pi/2], and in an event
+        with hits none of the six columns is 0 for every hit."""
     r = Result("tracker_columns", thresholds={"detector": {str(k): v for k, v in TRACKER_DETECTOR_RELEASE1.items()},
                                               "hit_index_unset": HIT_INDEX_UNSET})
     lut = np.full(256, 255, dtype=np.int64)
@@ -665,10 +666,10 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
                     np.logical_and.at(allzero, row, a == 0)
                     flag(allzero & (np.diff(off) > 0), f"{c} is 0 for every hit of the event")
                 with np.errstate(invalid="ignore"):
-                    flag(~(ang["local_eta"] > 0), "local_eta <= 0")
+                    flag(~(ang["local_eta"] < 0), "local_eta >= 0")
                     flag(~((ang["local_phi"] >= 0) & (ang["local_phi"] <= np.float32(np.pi / 2))), "local_phi outside [0, pi/2]")
                     for c in ("eta_angle", "phi_angle"):
-                        flag(~(np.abs(ang[c]) <= np.float32(np.pi)), f"|{c}| > pi")
+                        flag(~((ang[c] > 0) & (ang[c] <= np.float32(np.pi / 2))), f"{c} outside (0, pi/2]")
             r.expected += len(ev)
             r.examined += len(ev)
             for i in np.flatnonzero(bad):

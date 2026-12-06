@@ -179,8 +179,8 @@ omitted the key; the whole drift_beamspot campaign was digitised that way and re
 2026-09-12. Audit any new digitisation: `size_loc0`/`size_loc1`/`n_channels`/
 `sum_activation` must be non-zero. `local_eta`, `local_phi`, `global_eta`, `global_phi`,
 `eta_angle`, `phi_angle` are zero in the per-run tables either way (Athena-dump-only fields
-in ACTS); from v23 the packaging stage fills them (`hit_angles: true`,
-`postprocessing/utils/hit_angles.py`) from the cluster size and the run's
+in ACTS); from v23 the packaging stage fills them with the ATLAS GNN dump definitions
+(athena `DumpObjects.cxx`; `hit_angles: true`, `postprocessing/utils/hit_angles.py`) from the cluster size and the run's
 `tracker_surfaces.csv`, which the digitisation stage writes with `output_tracker_surfaces: true`.
 
 Geometric emits NO reco-level time, by design: ColliderML has no calibrated time baseline,

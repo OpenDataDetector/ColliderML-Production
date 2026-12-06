@@ -21,8 +21,8 @@ always produced:
 
 v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py and utils/hit_angles.py), each behind a config key:
 ``tracker_detector_codes`` (Release 1 detector code per tracker volume), ``fill_hit_index`` (tracker_simhits
-hit_index), ``hit_angles`` (the six cluster-direction columns of tracker_hits), ``schema_version`` (footer keys
-schema_version, table and column_notes) and ``event_digits``.
+hit_index), ``hit_angles`` (the six cluster-shape columns of tracker_hits, ATLAS GNN dump definitions),
+``schema_version`` (footer keys schema_version, table and column_notes) and ``event_digits``.
 
 Two conventions are inherited from convert_all.py deliberately, so the native
 path and the legacy path produce interchangeable datasets:
@@ -638,7 +638,7 @@ def package_chunk(
     ``event_digits`` zero-pads the event range of the shard names; ``schema_version`` writes the footer keys
     schema_version, table and column_notes; ``tracker_detector_codes`` sets `detector` of tracker_hits and
     tracker_simhits to the Release 1 code of the hit's volume; ``fill_hit_index`` numbers the simhits of each
-    particle by true_time; ``hit_angles`` fills the six cluster-direction columns of tracker_hits from the run's
+    particle by true_time; ``hit_angles`` fills the six cluster-shape columns of tracker_hits from the run's
     tracker_surfaces.csv (see utils/tracker_tables.py, utils/hit_angles.py)."""
     t0 = time.time()
     strict = strict_joins or manifest_path is not None

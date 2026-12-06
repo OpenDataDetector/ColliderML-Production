@@ -65,13 +65,15 @@ CONTRACTS = {
         ("detector", U8, "", DET_NOTE, False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
         ("surface_id", U32, "", "", False), ("size_loc0", U16, "", "", False), ("size_loc1", U16, "", "", False),
         ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False),
-        ("local_eta", F, "", "cluster direction L = (size_loc0 * pitch0, size_loc1 * pitch1, thickness) in the surface "
-                             "frame (u = loc0, v = loc1, n = u x v): asinh(L_n / hypot(L_u, L_v)); > 0", False),
-        ("local_phi", F, "rad", "atan2(L_v, L_u); in [0, pi/2]", False),
-        ("global_eta", F, "", "pseudorapidity of L rotated to the global frame", False),
-        ("global_phi", F, "rad", "azimuth of L rotated to the global frame", False),
-        ("eta_angle", F, "rad", "atan2(d.n, d.v), d = unit vector from the origin to the hit", False),
-        ("phi_angle", F, "rad", "atan2(d.n, d.u), d = unit vector from the origin to the hit", False)]] + [
+        ("local_eta", F, "", "ATLAS GNN dump definition (athena DumpObjects.cxx): E = size_loc1 * pitch1, "
+                             "P = size_loc0 * pitch0, T = thickness; log(tan(theta/2)), cos(theta) = T / |(E, P, T)|; < 0",
+         False),
+        ("local_phi", F, "rad", "atan2(P, E); in [0, pi/2]", False),
+        ("global_eta", F, "", "log(tan(theta/2)) of G = E * phi_axis + P * eta_axis + T * normal (ATLAS axis "
+                              "directions, eta extent along the phi axis as in the ATLAS dump)", False),
+        ("global_phi", F, "rad", "atan2(G_y, G_x)", False),
+        ("eta_angle", F, "rad", "atan2(T, P); in (0, pi/2]", False),
+        ("phi_angle", F, "rad", "atan2(T, E); in (0, pi/2]", False)]] + [
         fld("particle_ids", LL(U64), note="MCParticle indices contributing to the measurement; no 0"),
         fld("simhit_ids", LL(U32), note="indices into truth/tracker_simhits of the same event", nullable=False)],
     "tracker_simhits": [EV] + [fld(n, L(t), u, note, nullable=nn) for n, t, u, nn, note in [
