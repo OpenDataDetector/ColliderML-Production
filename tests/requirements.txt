@@ -8,9 +8,10 @@ polars
 pyarrow
 pyyaml
 awkward
-# uproot 5.7 reads the jagged EventHeader branch written by the v23 verifier
-# self-test back as an RNTuple and fails the key lookup; 5.5 and 5.6 pass.
-uproot>=5.5,<5.7
+# From uproot 5.7, file["name"] = data writes an RNTuple, not a TTree. The verifier
+# self-test and the packaging tests write their fixtures with mktree + extend,
+# which gives a TTree in 5.5, 5.6 and 5.7 (checked with 5.6.9 and 5.7.8).
+uproot>=5.5
 pyedm4hep
 h5py
 tqdm

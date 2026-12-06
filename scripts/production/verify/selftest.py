@@ -785,11 +785,15 @@ def main():
         d = work / "mut" / f"pandora_{name}"
         (d / "reco_parts").mkdir(parents=True)
         key = "EventHeader/EventHeader.eventNumber"
+        # mktree + extend: a TTree in every uproot version (from 5.7, f["events"] = data writes an RNTuple, which
+        # the readers under test do not open as a tree)
         with uproot.recreate(d / "sim_with_tracks.root") as f:
-            f["events"] = {key: ak.Array([[n] for n in src])}
+            f.mktree("events", {key: "var * int64"})
+            f["events"].extend({key: ak.Array([[n] for n in src])})
         for i, evs in enumerate(parts):
             with uproot.recreate(d / "reco_parts" / f"reco_part_{i:03d}.root") as f:
-                f["events"] = {key: ak.Array([[n] for n in evs])}
+                f.mktree("events", {key: "var * int64"})
+                f["events"].extend({key: ak.Array([[n] for n in evs])})
         if write_slices:
             (d / "pandora_slices.json").write_text(json.dumps({"slices": [
                 {"slice": i, "first_entry": a, "count": b, "rc": 0} for i, (a, b) in enumerate(slices)]}))

@@ -6,8 +6,10 @@ recomputed independently.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -16,7 +18,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from vlib import (ANGLE_COLUMNS, C_MM_PER_NS, EVENT_DIGITS, FNAME, FOOTER_EXEMPT_CARRIED, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result,
-                  TRACKER_DETECTOR_RELEASE1, TRACKER_DETECTOR_V22, by_event, index_events, read, read_object, sha256,
+                  TRACKER_DETECTOR_RELEASE1, TRACKER_DETECTOR_V22, by_event, event_ids, index_events, read, read_object, sha256,
                   shard_name, shards, window_of, object_dir)
 
 COV5 = ["d0", "z0", "phi", "theta", "qop"]
@@ -88,7 +90,11 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
     for obj in objects:
         evs, prev = [], None
         for f in shards(cand, obj):
-            ev = read(f, ["event_id"]).column("event_id").to_numpy().astype(np.int64)
+            try:
+                ev = event_ids(read(f, ["event_id"]).column("event_id"))
+            except ValueError as e:        # r9 H12: an id that is not a stored integer is never cast
+                r.fail(f"{obj}: {f.name}: {e}")
+                continue
             w = window_of(f)
             if w and len(ev) and (ev.min() < w[0] or ev.max() > w[1]):
                 r.fail(f"{obj}: {f.name} has event ids outside its window")
@@ -115,6 +121,9 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
 
 
 # ----------------------------------------------------------------------------------------------- schema
+_CONTRACT_STEM = re.compile(r"[A-Za-z0-9_]+")
+
+
 def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Result:
     """Footer of every shard equal to the frozen contract: names, order, types, nullability.
     contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200).
@@ -124,13 +133,24 @@ def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Resu
     exempt = {o: FOOTER_EXEMPT_CARRIED[o] for o in carried if o in FOOTER_EXEMPT_CARRIED and o in objects}
     r = Result("schema", thresholds={"carried": sorted(carried), "footer_exempt": exempt})
     names = contract_names or {}
+    read_ = r.info.setdefault("contracts_read", {})
     for obj in objects:
-        cpath = Path(contract_dir) / f"{names.get(obj, obj)}.json"
+        stem = str(names.get(obj, obj))
+        # r9 H8: a contract is a bare file stem of the contracts directory, never a path; the bytes parsed are the
+        # bytes hashed into info["contracts_read"] (file name -> sha256), which the controller binds
+        if not _CONTRACT_STEM.fullmatch(stem):
+            r.expected += 1
+            r.examined += 1
+            r.fail(f"{obj}: contract {stem!r} is not a bare contract name of {contract_dir}")
+            continue
+        cpath = Path(contract_dir) / f"{stem}.json"
         if not cpath.exists():
             r.skipped += 1
             r.details.append(f"{obj}: no contract")
             continue
-        cdoc = json.loads(cpath.read_text())
+        raw = cpath.read_bytes()
+        read_[cpath.name] = hashlib.sha256(raw).hexdigest()
+        cdoc = json.loads(raw)
         contract = cdoc["fields"]
         r.thresholds.setdefault("schema_version", {})[obj] = None if obj in exempt else cdoc.get("schema_version")
         for f in shards(cand, obj):
