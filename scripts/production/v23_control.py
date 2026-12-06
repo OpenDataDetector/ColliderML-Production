@@ -2151,6 +2151,17 @@ def ext_chunks(cr: dict, ea: dict, k: int) -> list[int]:
     return list(range(a // cr["chunk_size"], b // cr["chunk_size"] + 1))
 
 
+def ext_early_runs(cr: dict, ea: dict) -> set[int]:
+    """The runs that are dispatched before any block is accepted: every run that feeds a release chunk of the
+    reference block or of the first block. A chunk at a block boundary also holds events of the next block's first
+    run (PU0: chunk 20 = events 20000-20999 needs run 16), so that run belongs to them."""
+    runs = set()
+    for k in (ea["reference_block"], ea["first_block"]):
+        for i in ext_chunks(cr, ea, k):
+            runs |= {c["run"] for c in contributors(i, cr["chunk_size"], cr["release_events"], cr["run_size"])}
+    return runs
+
+
 def ext_paths(cr: dict, k: int) -> tuple[Path, Path, Path]:
     vd = Path(cr.get("verification_dir") or Path(cr["version_dir"]) / "verification") / "extension"
     return vd / f"block{k:04d}.json", vd / f"block{k:04d}.summary.parquet", vd / f"block{k:04d}.log"
@@ -2204,9 +2215,14 @@ def ext_spec_problems(spec: dict, cname: str, cr: dict) -> tuple[dict | None, li
     rl = ea.get("release1")
     if rl is not None:
         try:
-            out["release1"] = {"dir": str(rl["dir"]), "prefix": str(rl["prefix"]), "events": int(rl["events"])}
+            out["release1"] = {"dir": str(rl["dir"]), "prefix": str(rl["prefix"]), "events": int(rl["events"]),
+                               "missing_events": sorted(int(e) for e in rl.get("missing_events") or [])}
         except (KeyError, TypeError, ValueError) as e:
             return None, probs + [f"{cname}: {EXT_KEY}.release1 needs dir, prefix, events ({e!r})"]
+        if set(rl) - {"dir", "prefix", "events", "missing_events"}:
+            probs.append(f"{cname}: {EXT_KEY}.release1 has unknown keys")
+        if any(not 0 <= e < out["release1"]["events"] for e in out["release1"]["missing_events"]):
+            probs.append(f"{cname}: {EXT_KEY}.release1.missing_events must lie below release1.events")
         if out["release1"]["events"] <= 0 or out["release1"]["events"] % cr["chunk_size"]:
             probs.append(f"{cname}: {EXT_KEY}.release1.events must be a positive multiple of the chunk size")
         if ok_blocks and ext_window(cr, out, out["reference_block"])[1] >= out["release1"]["events"]:
@@ -2302,6 +2318,7 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
         r1 = results[2]
         rl = ea.get("release1")
         n_r1 = max(0, min(b + 1, rl["events"]) - a) if rl else 0
+        n_r1 -= sum(1 for e in (rl or {}).get("missing_events") or [] if a <= e <= b)
         info = r1.get("info") or {}
         if n_r1 == 0:
             if info.get("no_release1_tables") is not True or r1.get("expected") != 0:
@@ -2366,14 +2383,14 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
 
 def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
     """The first-block stop and the stop rule of the extension (same pattern as first_block_problems). Units of the
-    reference block and of the first block are always allowed. Any other unit is released only when the reference
+    reference block and of the first block (ext_early_runs) are always allowed. Any other unit is released only when the reference
     block and the first block have bound, passing acceptance reports, and no block has a failing report: one failing
     block stops the campaign for a decision (the report must be replaced by a passing one, or the launch re-frozen)."""
     ea = ext_settings(rec, cname)
     if not ea or stage == VERIFY:
         return []
     cr = camp(rec, cname)
-    early = set(ext_runs(cr, ea, ea["reference_block"])) | set(ext_runs(cr, ea, ea["first_block"]))
+    early = ext_early_runs(cr, ea)
     if stage in RUN_STAGES:
         outside = sorted(set(units) - early)
     else:

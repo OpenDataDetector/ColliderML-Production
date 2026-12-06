@@ -496,7 +496,8 @@ def inject(tables: dict, fault: str, lo: int, hi: int, param: float | None = Non
       truncate_cells     each event keeps the first param (default 0.9) share of its cells
       duplicate_events   every second event carries the content of the event before it (ids unchanged)
       cell_scale / cluster_scale / pfo_scale   energies multiplied by param (default 1.02)
-      efficiency_drop    every track of a param[0] share of the truth particles in bin param[1] removed"""
+      efficiency_drop    every track of a param[0] share of the truth particles in bin param[1] removed
+                         (param[1] < 0: in every bin; default 1.01% in bin 12)"""
     rng = np.random.default_rng(seed + lo)
     T = dict(tables)
     if fault == "no_hcal":
@@ -549,7 +550,8 @@ def inject(tables: dict, fault: str, lo: int, hi: int, param: float | None = Non
             else:
                 p = {c: P.column(c)[pi_[e]].as_py() for c in ("particle_id", "px", "py", "pz")}
                 aeta, pt = _abs_eta(*(np.array(p[c], dtype=np.float64) for c in ("px", "py", "pz")))
-                victims = {int(q) for q, b, u in zip(p["particle_id"], tm._bin(pt, aeta), rng.random(len(pt))) if b == b_drop and u < share}
+                victims = {int(q) for q, b, u in zip(p["particle_id"], tm._bin(pt, aeta), rng.random(len(pt)))
+                           if (b == b_drop or (b_drop < 0 and b >= 0)) and u < share}
                 best, good, _ = _arm(tr["hit_ids"], tr["hit_outlier"], hrow["particle_ids"], tr["qop"], tr["theta"])
                 keep_t = [not (g and w in victims) for g, w in good]
             for c in tcols:
@@ -695,6 +697,17 @@ def block_report(cfg: dict, block: int, summary_out, reference_summary=None, wor
         ra, rb = block_window(cfg["reference_block"], cfg["block_runs"], cfg["run_size"], cfg["release_events"])
         ref_keys = {"truth": {k for k in rkt if k}, "reco": {k for k in rkr if k}}
         meta["reference_summary"] = {"path": str(Path(reference_summary).resolve()), "sha256": rsha}
+    rl = cfg.get("release1")
+    if rl:
+        # every event below release1.events is paired, except the events the frozen settings declare absent from
+        # Release 1 (missing_events); any other gap, or a declared event that is present, is a problem
+        declared = {int(e) for e in rl.get("missing_events") or []}
+        want = (events < int(rl["events"])) & ~np.isin(events, sorted(declared))
+        have = S["r1_present"] > 0
+        if not np.array_equal(want, have):
+            bad = events[want != have]
+            probs.append(f"Release 1 pairing: {len(bad)} event(s) paired or unpaired against the frozen settings, "
+                         f"e.g. event {int(bad[0])}")
     ev = events_result(a, b, events, kt, kr, probs, ref_keys)
     out.append(ev)
     meta["summary"] = {"path": str(Path(summary_out).resolve()), "sha256": write_summary(summary_table(events, S, kt, kr), summary_out)}
@@ -712,7 +725,10 @@ def block_report(cfg: dict, block: int, summary_out, reference_summary=None, wor
         for fam, name in (("population", "extension_population"), ("release1", "extension_release1")):
             r = Result(name, thresholds=th)
             mine = [x for x in rows if x["family"] == fam]
-            for x in mine:
+            # declared in the frozen settings: a block beyond release1.events has no Release 1 tables. Nothing of
+            # that family is tested and the result says so (the controller accepts this only for such a block)
+            no_r1 = fam == "release1" and (not cfg.get("release1") or a >= int(cfg["release1"]["events"]))
+            for x in ([] if no_r1 else mine):
                 if x["status"] == "not_populated":
                     continue
                 r.expected += 1; r.examined += 1
@@ -725,10 +741,9 @@ def block_report(cfg: dict, block: int, summary_out, reference_summary=None, wor
             if fam == "release1":
                 r.info["events_with_release1"] = int(S["r1_present"].sum())
                 r.info["events"] = int(len(events))
-                if not cfg.get("release1") or a >= int(cfg["release1"]["events"]):
-                    # declared in the frozen settings: these events have no Release 1 tables. Nothing is tested and the
-                    # result says so; the controller accepts this only for blocks beyond release1.events
+                if no_r1:
                     r.info["no_release1_tables"] = True
+                    r.info["tests"] = [dict(x, status="no_release1_tables") for x in mine]
                 elif r.expected == 0:
                     r.expected = 1; r.fail("no populated Release 1 test although the block has Release 1 tables")
             elif r.expected == 0:

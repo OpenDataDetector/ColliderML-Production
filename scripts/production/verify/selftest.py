@@ -816,6 +816,14 @@ def main():
         import traceback
         record("chunk_verifier_cases", "selftest_chunks", "run", {"exception": repr(e), "tb": traceback.format_exc()[-1500:]}, False)
 
+    # acceptance of blocks without a v22 reference (extension_checks.py; selftest_extension.py)
+    try:
+        import selftest_extension
+        selftest_extension.run_cases(work, record)
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        record("extension_cases", "selftest_extension", "run", {"exception": repr(e), "tb": traceback.format_exc()[-1500:]}, False)
+
     nb = oracle_cases()
     results.append({"case": "assignment_vs_exhaustive_oracle", "check": "vertex_bench.score_event", "ok": nb == 0,
                     "got": {"disagreements": nb, "cases": 604}})

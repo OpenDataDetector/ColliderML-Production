@@ -168,6 +168,24 @@ deterministic); note the mapping in the dataset README if regeneration matters.
 3. After packaging: `verify_packaged_parquet.py` over all chunks.
 4. Physics spot-checks: truth-track validation harness
    (`tests/regression/validate_truth_tracks.py`), time medians ~ns scale.
+5. v23 PU0 (1,000 runs; Daniel 2026-12-06): runs 0-7 are paired with v22 (`tracking-bound`,
+   `tracking-release`). Every other run is accepted in blocks of 8 runs by
+   `v23_control.py extension-block <record> --campaign hard_scatter --block k`: population tests of the
+   block against block 0 (runs 0-7 of the same production) and tracking paired with the Release 1
+   tables of the same events. Block 0 and block 1 (runs 8-15, plus run 16 for the chunk at the block
+   boundary) go through every stage first; later runs are dispatched only after both reports bind, and
+   a failing block stops dispatch. The launch spec key is `extension_acceptance`.
+
+## PU0 truth tables (v23)
+
+PU0 runs 8-999 have no v21/v22 parent, so v23 produces `truth/particles` and
+`truth/generator_particles` for every PU0 run: the `reco_tables` stage, with the config key
+`truth_tables`, runs `convert_particles_full.py` on the run's Geant4 file and its ACTS particle
+outputs (`particles/`, `particles.root`) and writes `<run>/particles_full/` and
+`<run>/generator_particles/`. The packager publishes `particles_full` as `truth/particles`, first
+in each chunk, so that the vertex links read the truth rows of the same attempt. Every MCParticle is
+a row: no join can drop a particle (the Release 1 float32 join, D8), and the ACTS columns are attached
+with the last-bit fallback of `utils/particle_id_map.py`.
 
 ## Digitisation: GEOMETRIC, always
 

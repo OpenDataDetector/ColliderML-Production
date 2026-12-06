@@ -1138,7 +1138,7 @@ def main(argv=None):
     eb.add_argument("--summary-out", required=True, help="per-event summary of the block (parquet)")
     eb.add_argument("--workers", type=int, default=1, help="release chunks read in parallel processes (same result)")
     eb.add_argument("--inject", choices=extension_faults(), help="test only: the report then carries a failing result")
-    eb.add_argument("--inject-param", type=float)
+    eb.add_argument("--inject-param", help="one number, or two separated by a comma (efficiency_drop: share,bin)")
     eb.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     t0 = time.time()
@@ -1246,8 +1246,11 @@ def main(argv=None):
         S = [json.loads(Path(p).read_text()) for p in paths]
         out = reduce(S, a.release_events, a.chunk_size, a.pileup_mu)
     elif a.cmd == "extension-block":
+        ipar = [float(x) for x in a.inject_param.split(",")] if a.inject_param else None
+        if ipar is not None:
+            ipar = ipar[0] if len(ipar) == 1 else [ipar[0], int(ipar[1])]
         out, extra_meta = extension_block(a.campaign, a.launch_record, a.launch_digest, a.block, a.summary_out,
-                                          a.reference_summary, a.workers, a.inject, a.inject_param)
+                                          a.reference_summary, a.workers, a.inject, ipar)
         extra_meta.update({"campaign": a.campaign, "launch_digest": a.launch_digest,
                            "launch_record": str(Path(a.launch_record).resolve())})
     elif a.cmd == "tracking-release":
