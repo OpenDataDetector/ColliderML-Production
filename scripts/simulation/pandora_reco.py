@@ -25,8 +25,10 @@ no env knobs needed. Config keys (yaml):
                           set explicitly, "EmptyTracks" (calo-only neutral PF)
   pandora_settings        settings XML (default: PandoraSettingsCLD.xml for ActsTracks,
                           ODDreconstruction.py default Minimal for EmptyTracks)
-  max_track_sigma_pop     track-quality cut (default 999 for ActsTracks: masks the
-                          inflated ACTS omega covariance, issue #25)
+  max_track_sigma_pop     track-quality cut sigma(p)/p on sqrt(cov(omega, omega))/|omega| of the
+                          first track state (default 999 = off). Images before colliderml-sim:20261207
+                          write the covariance in ACTS order, so the cut reads var(phi) there: keep
+                          999 for those (testbed/v23_plan/r10/trackcut, r10/actscov). v23: 0.15
   input_name              input file name in the run dir (default: sim_with_tracks.root
                           if present, else edm4hep.root)
   processes               concurrent k4run processes for this run (default 1). k4run is
@@ -130,7 +132,7 @@ def run_pandora_reco(input_file, output_dir, config, logger):
     if charged:
         env["K4ODD_TRACK_CREATOR"] = "DDTrackCreatorCLIC"
         env["K4ODD_TRACK_COLLECTION"] = track_collection
-        # mask the inflated ACTS->edm4hep omega covariance (#25); override via config
+        # track-quality cut (stage config max_track_sigma_pop, default 999 = off); see the module docstring
         env["K4ODD_MAX_TRACK_SIGMA_POVERP"] = str(getattr(config, "max_track_sigma_pop", 999))
     if pandora_settings:
         env["K4ODD_PANDORA_SETTINGS"] = str(pandora_settings)
@@ -226,6 +228,7 @@ def run_pandora_reco(input_file, output_dir, config, logger):
         import json
         rec = {"reset_randgauss_per_event": reset_rg,
                "k4run_env_K4ODD_RESET_RANDGAUSS_PER_EVENT": env.get("K4ODD_RESET_RANDGAUSS_PER_EVENT"),
+               "k4run_env_K4ODD_MAX_TRACK_SIGMA_POVERP": env.get("K4ODD_MAX_TRACK_SIGMA_POVERP"),
                "input_file": str(input_file), "n_input_entries": n_input, "n_events": n_events,
                "n_slices": n_proc, "resources": resources, "status": status, "slices": slice_log}
         tmp = output_dir / ".pandora_slices.json.tmp"

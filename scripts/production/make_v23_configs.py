@@ -146,14 +146,17 @@ def sub_once(pattern, repl, text, name):
     return new
 
 
-# Tracking and packaging image (Daniel, 2026-12-06): sw:pr-8 (pinned by digest) + VertexTrackLinkWriter, published as
-# ghcr.io/opendatadetector/colliderml-sim:20261206 (manifest digest
-# sha256:f8ab1a326058d0a997a44fb1d71035fd983e68abd5a53b25e514651967c21820, image id bae318f7..., recipe image/colliderml-sim/).
-# Same files as the pilot image localhost/colliderml/sw:pr-8-vtxlinks-20261121b (id e2df4e39...), built with plain
-# podman so that it carries no podman-hpc ENV or annotation. The archive is a save of the published image; the
-# launch record binds the full image id and the registry digest.
-SIM_IMAGE = "ghcr.io/opendatadetector/colliderml-sim:20261206"
-SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/colliderml_sim_20261206.tar"
+# Tracking and packaging image (Daniel, 2026-12-06): sw:pr-8 (pinned by digest) + VertexTrackLinkWriter + the ACTS
+# EDM4hep plugin rebuilt with the covariance order fix (D13b: the track covariance is written in the EDM4hep parameter
+# order, so Pandora's sigma(p)/p cut reads var(omega); testbed/v23_plan/r10/actscov/RECORD.md), published as
+# ghcr.io/opendatadetector/colliderml-sim:20261207 (manifest digest
+# sha256:7ea07c4a72febc9dd76002020746539b4e65c571ac7db9e5b4f17f422396f37a, image id aff2ef2c..., recipe image/colliderml-sim/).
+# Tracking outputs equal the pilot image's (localhost/colliderml/sw:pr-8-vtxlinks-20261121b, id e2df4e39...) except
+# the covariance slots in sim_with_tracks.root. Built with plain podman so that it carries no podman-hpc ENV or
+# annotation. The archive is a save of the built image (same id); the launch record binds the full image id and the
+# registry digest.
+SIM_IMAGE = "ghcr.io/opendatadetector/colliderml-sim:20261207"
+SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/colliderml_sim_20261207.tar"
 # Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
 # ghcr.io/opendatadetector/colliderml-reco:20261127 (manifest digest
 # sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9, image id a61ba905..., ECAL gap
@@ -179,6 +182,11 @@ def build(src, dst, kind, base):
     if kind == "pandora":
         t = sub_once(r'^(\s*)container: "localhost/colliderml/reco:20261106"$', lambda m: f'{m.group(1)}container: "{PANDORA_IMAGE}"', t, dst)
         t = sub_once(r'^\s*container_tarball: ".*colliderml_reco_20261106.tar"\n', '', t, dst)   # no archive of this build
+        # Daniel 2026-12-06 (D13a): enable the Pandora track cut sigma(p)/p < 0.15. Valid only with the sim image that
+        # writes the EDM4hep covariance in EDM4hep order (colliderml-sim:20261207); with the earlier image the cut
+        # reads var(phi). Study: testbed/v23_plan/r10/trackcut/REPORT.md; fix and checks: r10/actscov/RECORD.md.
+        t = sub_once(r"^max_track_sigma_pop: 999 .*$", "max_track_sigma_pop: 0.15      # sigma(p)/p < 0.15 (Daniel 2026-12-06, D13a; testbed/v23_plan/r10/trackcut/REPORT.md).\n"
+                     "                               # Needs the EDM4hep-order covariance of colliderml-sim:20261207 (r10/actscov/RECORD.md)", t, dst)
         if re.search(r"^reset_randgauss_per_event:", t, re.M):
             sys.exit(f"{dst}: reset_randgauss_per_event already present")
         t = t.rstrip("\n") + (
