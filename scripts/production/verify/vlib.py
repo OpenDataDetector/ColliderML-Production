@@ -27,8 +27,16 @@ TRACKER_DETECTOR_RELEASE1 = {16: 0, 17: 1, 18: 2, 23: 3, 24: 4, 25: 5, 28: 6, 29
 TRACKER_DETECTOR_V22 = {16: 6, 17: 7, 18: 8, 23: 255, 24: 255, 25: 255, 28: 255, 29: 255, 30: 255}
 HIT_INDEX_UNSET = 65535
 ANGLE_COLUMNS = ("local_eta", "local_phi", "global_eta", "global_phi", "eta_angle", "phi_angle")
-EVENT_DIGITS = 6   # v23 (Daniel 2026-12-06, 5c): produced shards are named events<6 digits>-<6 digits>; carried
-                   # parent shards keep their parent's name. FNAME reads both forms.
+EVENT_DIGITS = 7   # v23 (Daniel 2026-12-06, 5c): every shard named after the release is events<7 digits>-<7 digits>
+                   # (the packager's config key event_digits; a unit test binds the two). A carried shard that
+                   # is read under its parent's own name (another prefix) keeps that name. FNAME reads both forms.
+# Carried objects whose shards are links to files of a parent version and therefore cannot carry the v23 footer
+# keys (schema_version, table). Named one by one with the reason; any other carried object without the footer
+# fails the schema check.
+FOOTER_EXEMPT_CARRIED = {
+    "particles": "PU0 truth/particles: links (v23 name, zero-padded) to the hard_scatter v21 files, whose bytes "
+                 "are frozen in the launch record; a link cannot carry the v23 footer keys",
+}
 GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles": "truth",
          "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco", "calo_cells": "reco",
          "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}

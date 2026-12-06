@@ -26,7 +26,7 @@ import checks  # noqa: E402
 import contracts  # noqa: E402
 import tracking_metrics as tm  # noqa: E402
 import vertex_bench as vb  # noqa: E402
-from vlib import C_MM_PER_NS, GROUP, sha256, shard_name  # noqa: E402
+from vlib import C_MM_PER_NS, EVENT_DIGITS, GROUP, sha256, shard_name  # noqa: E402
 
 PREFIX = "fix.ttbar.v23"
 CHUNK = 3
@@ -200,7 +200,7 @@ def build_clean(cand: Path, native: Path):
 # ----------------------------------------------------------------------------------------- mutations
 def rewrite(cand, obj, window_start, fn):
     """Apply fn(table) -> table to one shard (keeps its name)."""
-    f = next(p for p in (cand / "parquet" / GROUP[obj] / obj).glob(f"*.events{window_start:06d}-*.parquet"))
+    f = next(p for p in (cand / "parquet" / GROUP[obj] / obj).glob(f"*.events{window_start:0{EVENT_DIGITS}d}-*.parquet"))
     t = pq.read_table(f)
     pq.write_table(fn(t), f)
 
@@ -212,7 +212,7 @@ def set_cell(t, col, row_i, value, typ=None):
 
 
 def m_missing_shard(c):
-    next((c / "parquet/reco/tracks").glob("*events000003-*")).unlink()
+    next((c / "parquet/reco/tracks").glob("*events0000003-*")).unlink()
 
 
 def m_dotfile(c):
@@ -220,7 +220,7 @@ def m_dotfile(c):
 
 
 def m_bad_name(c):
-    f = next((c / "parquet/reco/pfos").glob("*events000003-*"))
+    f = next((c / "parquet/reco/pfos").glob("*events0000003-*"))
     f.rename(f.with_name(f.name.replace("fix.ttbar.v23", "fix.ttbar.v22")))
 
 
@@ -359,8 +359,8 @@ def m_vtx_wrong_dz(c):
 
 # ---- v23 table fixes (Daniel 2026-12-06): shard names, footers, detector codes, hit_index, hit angles
 def m_unpadded_name(c):
-    f = next((c / "parquet/reco/pfos").glob("*events000003-*"))
-    f.rename(f.with_name(f.name.replace("events000003-000005", "events3-5")))
+    f = next((c / "parquet/reco/pfos").glob("*events0000003-*"))
+    f.rename(f.with_name(f.name.replace("events0000003-0000005", "events3-5")))
 
 
 def m_no_schema_version(c):
@@ -602,6 +602,25 @@ def main():
     record("pu0_particles_contract", "schema", "pass", r.to_dict(), r.passed and r.examined == 1)
     r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
     record("pu0_particles_produced_without_footer", "schema", "fail", r.to_dict(),
+           not r.passed and any("footer metadata" in d for d in r.details))
+    # carried links must follow the release naming rule: the unpadded v22-style name under the release prefix fails
+    cdir = work / "mut" / "pu0_particles_carried_names" / "cand" / "parquet" / "truth" / "particles"
+    cdir.mkdir(parents=True)
+    for nm, expect in ((shard_name(PREFIX, "particles", 0, 0), True), (f"{PREFIX}.truth.particles.events0-0.parquet", False)):
+        for old in cdir.glob("*.parquet"):
+            old.unlink()
+        pq.write_table(t, cdir / nm)
+        r = checks.inventory(cdir.parents[2], ["particles"], 0, 0, 1, PREFIX, {"particles": {"prefix": PREFIX, "windows": [(0, 0)]}})
+        record("pu0_particles_carried_padded_name" if expect else "pu0_particles_carried_unpadded_name", "inventory",
+               "pass" if expect else "fail", r.to_dict(), r.passed == expect)
+    # the footer exception is one named table: another carried object without the footer keys fails
+    odir = work / "mut" / "carried_other_object" / "cand" / "parquet" / "reco" / "pfos"
+    odir.mkdir(parents=True)
+    pt = pa.table({f.name: pa.array([[]] if f.name != "event_id" else [0], type=f.type) for f in schema_of("pfos")},
+                  schema=schema_of("pfos"))
+    pq.write_table(pt, odir / shard_name(PREFIX, "pfos", 0, 0))
+    r = checks.schema(odir.parents[2], ["pfos"], CONTRACT_DIR, carried=("pfos",))
+    record("carried_object_not_exempt_needs_footer", "schema", "fail", r.to_dict(),
            not r.passed and any("footer metadata" in d for d in r.details))
     t = t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": "truth/particles"})
     pq.write_table(t, pc0 / shard_name(PREFIX, "particles", 0, 0))

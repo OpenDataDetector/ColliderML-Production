@@ -16,7 +16,8 @@ always produced:
                                                 /reco/calo_clusters/   (Release 2, from reco_tables)
                                                 /reco/pfos/            (Release 2, from reco_tables)
         <campaign>.<dataset>.<version>.<group>.<object>.events<START>-<END>.parquet
-    (config key event_digits zero-pads START and END: v23 writes events000000-000999)
+    (START and END are zero-padded to the config key event_digits, default 7: events0000000-0000999;
+     event_digits: 0 writes the unpadded names of v22 and earlier)
 
 v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py and utils/hit_angles.py), each behind a config key:
 ``tracker_detector_codes`` (Release 1 detector code per tracker volume), ``fill_hit_index`` (tracker_simhits
@@ -618,7 +619,7 @@ def package_chunk(
     vertex_truth_dir: Path | None = None,
     strict_joins: bool = False,
     truth_base_dir: Path | None = None,
-    event_digits: int = 0,
+    event_digits: int = tt.DEFAULT_EVENT_DIGITS,
     schema_version: str | None = None,
     tracker_detector_codes: bool = False,
     fill_hit_index: bool = False,
@@ -984,7 +985,7 @@ def main() -> None:
         # computed one is appended, which changes the schema. Allowed, but say so.
         logger.warning("shared_hits_from_hit_ids without track_covariance: n_shared_hits is appended")
     logger.info("sort_by_event_id=%s shared_hits_from_hit_ids=%s", sort_rows, shared_hits_from_hit_ids)
-    event_digits = int(config.get("event_digits", 0))
+    event_digits = int(config.get("event_digits", tt.DEFAULT_EVENT_DIGITS))
     schema_version = config.get("schema_version") or None
     table_fixes = {k: bool(config.get(k, False)) for k in ("tracker_detector_codes", "fill_hit_index", "hit_angles")}
     logger.info("event_digits=%d schema_version=%s %s", event_digits, schema_version, table_fixes)

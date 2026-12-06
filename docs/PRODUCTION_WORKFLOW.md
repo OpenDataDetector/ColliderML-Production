@@ -115,7 +115,7 @@ deterministic); note the mapping in the dataset README if regeneration matters.
 `cli_utils.STAGE_SCRIPT_MAP`, driven like convert_all with `--chunk-index`.
 
 - Layout/naming matches convert_all and the published datasets:
-  `parquet/{truth,reco}/<object>/<campaign>.<dataset>.<version>.<group>.<object>.events<A>-<B>.parquet` (v23: A and B zero-padded to 6 digits, `events000000-000999`)
+  `parquet/{truth,reco}/<object>/<campaign>.<dataset>.<version>.<group>.<object>.events<A>-<B>.parquet` (v23: A and B zero-padded to the config key `event_digits`, default 7: `events0000000-0000999`)
   with truth = {particles, tracker_simhits}, reco = {tracker_hits, tracks,
   truth_tracks}.
 - Global event numbering: `event_id += run * run_size`, NO run_id column.

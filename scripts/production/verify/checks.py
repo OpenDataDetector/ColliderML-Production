@@ -15,7 +15,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from vlib import (ANGLE_COLUMNS, C_MM_PER_NS, EVENT_DIGITS, FNAME, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result,
+from vlib import (ANGLE_COLUMNS, C_MM_PER_NS, EVENT_DIGITS, FNAME, FOOTER_EXEMPT_CARRIED, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result,
                   TRACKER_DETECTOR_RELEASE1, TRACKER_DETECTOR_V22, by_event, index_events, read, read_object, sha256,
                   shard_name, shards, window_of, object_dir)
 
@@ -27,8 +27,9 @@ def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object
     """Exactly one canonically named shard per object per window; no dotfiles, no dangling links.
     object_spec {obj: (prefix, first, last, chunk)} overrides the defaults per object (carried parent shards
     keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last]).
-    A produced object (not in object_spec) must carry the zero-padded event range (vlib.EVENT_DIGITS digits,
-    events000000-000999): the unpadded name of v22 and earlier is non-canonical."""
+    Every shard named after the release (a produced object, or a carried one linked under the release prefix)
+    must carry the zero-padded event range (vlib.EVENT_DIGITS digits, events0000000-0000999): the unpadded name
+    of v22 and earlier is non-canonical. Only a carried shard read under its parent's own prefix keeps its name."""
     spec = object_spec or {}
     r = Result("inventory", thresholds={"chunk_size": chunk_size, "events": [first_event, last_event],
                                         "prefix": prefix, "object_spec": {k: (v if isinstance(v, dict) else list(v))
@@ -62,7 +63,7 @@ def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object
             if not m or m["obj"] != obj or m["group"] != GROUP[obj] or m["prefix"] != pfx:
                 r.fail(f"{obj}: non-canonical file {n}")
                 continue
-            if obj not in spec and n != shard_name(pfx, obj, int(m["a"]), int(m["b"])):
+            if (obj not in spec or pfx == prefix) and n != shard_name(pfx, obj, int(m["a"]), int(m["b"])):
                 r.fail(f"{obj}: non-canonical file {n} (event range not zero-padded to {EVENT_DIGITS} digits)")
                 continue
             got.setdefault((int(m["a"]), int(m["b"])), []).append(n)
@@ -117,9 +118,11 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
 def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Result:
     """Footer of every shard equal to the frozen contract: names, order, types, nullability.
     contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200).
-    Footer metadata of a produced object (not in `carried`): schema_version equal to the contract's and
-    table equal to <group>/<object>; carried parent shards keep their parent's footer."""
-    r = Result("schema", thresholds={"carried": sorted(carried)})
+    Footer metadata: schema_version equal to the contract's and table equal to <group>/<object>, on every
+    shard. The one exception is a carried object named in vlib.FOOTER_EXEMPT_CARRIED (links to parent files);
+    it is recorded in the thresholds with its reason. A carried object not named there needs the footer."""
+    exempt = {o: FOOTER_EXEMPT_CARRIED[o] for o in carried if o in FOOTER_EXEMPT_CARRIED and o in objects}
+    r = Result("schema", thresholds={"carried": sorted(carried), "footer_exempt": exempt})
     names = contract_names or {}
     for obj in objects:
         cpath = Path(contract_dir) / f"{names.get(obj, obj)}.json"
@@ -129,7 +132,7 @@ def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Resu
             continue
         cdoc = json.loads(cpath.read_text())
         contract = cdoc["fields"]
-        r.thresholds.setdefault("schema_version", {})[obj] = None if obj in carried else cdoc.get("schema_version")
+        r.thresholds.setdefault("schema_version", {})[obj] = None if obj in exempt else cdoc.get("schema_version")
         for f in shards(cand, obj):
             r.expected += 1
             r.examined += 1
@@ -142,7 +145,7 @@ def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Resu
                 diff += [f"{g} != {w}" for g, w in zip(got, want) if g[0] == w[0] and g != w]
                 r.fail(f"{obj}: {f.name}: {diff[:5] or 'field order differs'}")
                 continue
-            if obj in carried:
+            if obj in exempt:
                 continue
             meta = {k.decode(): v.decode() for k, v in (s.metadata or {}).items()}
             want_meta = {"schema_version": cdoc.get("schema_version"), "table": f"{GROUP[obj]}/{obj}"}

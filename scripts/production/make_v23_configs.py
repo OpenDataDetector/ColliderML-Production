@@ -227,7 +227,7 @@ def build(src, dst, kind, base):
             "fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time\n"
             "hit_angles: true               # 5b: tracker_hits cluster-direction columns, from <run>/tracker_surfaces.csv\n"
             f"schema_version: \"{SCHEMA_VERSION}\"   # 5c: footer keys schema_version, table, column_notes\n"
-            "event_digits: 6                # 5c: zero-padded shard names (events000000-000999)\n"
+            "event_digits: 7                # 5c: zero-padded shard names (events0000000-0000999; PU0 ids reach 1,279,999)\n"
         )
         if campaign == "full_pileup":
             # D8 (Daniel 2026-11-28): truth/particles is produced, not carried: the Release 1 rows unchanged plus

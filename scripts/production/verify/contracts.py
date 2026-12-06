@@ -131,13 +131,25 @@ CONTRACTS["particles_pu0"] = _P18 + [fld(n, t, u) for n, t, u in [
     ("endpoint_z", L(F), "mm"), ("endpoint_px", L(F), "GeV"), ("endpoint_py", L(F), "GeV"), ("endpoint_pz", L(F), "GeV")]]
 
 
+# Contracts of tables that v23 does not write itself.
+CARRIED_NOTE = {
+    "particles_pu0": "PU0 truth/particles is carried: each v23 shard is a link, under the v23 name with the "
+                     "zero-padded event range, to the hard_scatter v21 file of the same events. The files have no "
+                     "schema_version, table or column_notes footer keys (the one exception of the schema check, "
+                     "vlib.FOOTER_EXEMPT_CARRIED); columns and units are those of this contract.",
+}
+
+
 def write(out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     man = {}
     for name, fields in CONTRACTS.items():
         p = out_dir / f"{name}.json"
-        p.write_text(json.dumps({"object": name, "status": "draft", "schema_version": SCHEMA_VERSION,
-                                 "fields": fields}, indent=1) + "\n")
+        doc = {"object": name, "status": "draft", "schema_version": SCHEMA_VERSION}
+        if name in CARRIED_NOTE:
+            doc["carried"] = CARRIED_NOTE[name]
+        doc["fields"] = fields
+        p.write_text(json.dumps(doc, indent=1) + "\n")
         man[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
     (out_dir / "MANIFEST.json").write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
     return man

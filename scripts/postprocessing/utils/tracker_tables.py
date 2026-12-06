@@ -14,6 +14,10 @@ import numpy as np
 import pyarrow as pa
 
 SCHEMA_VERSION = "colliderml-release2-v23.1"
+# Width of the zero-padded event numbers in shard names when the config key event_digits is absent. 7 digits:
+# the PU0 campaign is 1,000 runs of 1,280 events (event ids up to 1,279,999), so names sort by event range
+# (events0000000-0000999 ... events1279000-1279999). event_digits: 0 writes the unpadded names of v22 and earlier.
+DEFAULT_EVENT_DIGITS = 7
 
 # ODD tracker volume_id (ACTS GeometryIdentifier volume) -> detector code. Release 1 numbering, read back from
 # hard_scatter/ttbar/v1 reco/tracker_hits (events 0-999: one code per volume, these nine volumes only). The names
@@ -144,7 +148,8 @@ def table_metadata(schema: pa.Schema, group: str, name: str, schema_version: str
     return schema.with_metadata(meta)
 
 
-def shard_name(prefix: str, group: str, name: str, start_event: int, end_event: int, digits: int = 0) -> str:
-    """<prefix>.<group>.<name>.events<START>-<END>.parquet; digits > 0 zero-pads both numbers to that width
-    (v23: 6, events000000-000999). Readers parse the numbers with int(), so both forms are read."""
+def shard_name(prefix: str, group: str, name: str, start_event: int, end_event: int,
+               digits: int = DEFAULT_EVENT_DIGITS) -> str:
+    """<prefix>.<group>.<name>.events<START>-<END>.parquet, both numbers zero-padded to `digits` (v23: 7,
+    events0000000-0000999; 0: unpadded). Readers parse the numbers with int(), so both forms are read."""
     return f"{prefix}.{group}.{name}.events{start_event:0{digits}d}-{end_event:0{digits}d}.parquet"

@@ -275,16 +275,17 @@ def test_contrib_energies_unit_is_stated_as_gev():
 
 
 def test_shard_names_padded_and_read_by_every_parser():
-    assert tt.shard_name("hard_scatter.ttbar.v23", "reco", "tracks", 0, 999, 6) == \
-        "hard_scatter.ttbar.v23.reco.tracks.events000000-000999.parquet"
-    assert tt.shard_name("p", "reco", "tracks", 99900, 99999, 6) == "p.reco.tracks.events099900-099999.parquet"
-    assert tt.shard_name("p", "reco", "tracks", 1000000, 1000999, 6) == "p.reco.tracks.events1000000-1000999.parquet"
-    assert tt.shard_name("p", "reco", "tracks", 0, 999) == "p.reco.tracks.events0-999.parquet"          # v22 and earlier
-    assert vlib.shard_name("p", "tracks", 0, 999) == tt.shard_name("p", "reco", "tracks", 0, 999, vlib.EVENT_DIGITS)
+    assert tt.shard_name("hard_scatter.ttbar.v23", "reco", "tracks", 0, 999) == \
+        "hard_scatter.ttbar.v23.reco.tracks.events0000000-0000999.parquet"
+    assert tt.shard_name("p", "reco", "tracks", 99900, 99999) == "p.reco.tracks.events0099900-0099999.parquet"
+    assert tt.shard_name("p", "reco", "tracks", 1279000, 1279999) == "p.reco.tracks.events1279000-1279999.parquet"
+    assert tt.shard_name("p", "reco", "tracks", 0, 999, 0) == "p.reco.tracks.events0-999.parquet"       # v22 and earlier
+    assert vlib.shard_name("p", "tracks", 0, 999) == tt.shard_name("p", "reco", "tracks", 0, 999)
     sys.path.insert(0, str(REPO / "scripts" / "production"))
     import v23_control as vc
     from utils.hf_utils import parse_event_range_from_filename
-    for name, want in ((tt.shard_name("p.q.v23", "reco", "tracks", 3000, 3999, 6), (3000, 3999)),
+    for name, want in ((tt.shard_name("p.q.v23", "reco", "tracks", 3000, 3999), (3000, 3999)),
+                       (tt.shard_name("p.q.v23", "reco", "tracks", 1279000, 1279999), (1279000, 1279999)),
                        ("p.q.v1.truth.particles.events3000-3999.parquet", (3000, 3999))):
         m = vlib.FNAME.match(name)
         assert (int(m["a"]), int(m["b"])) == want and vlib.window_of(Path(name)) == want
@@ -325,10 +326,10 @@ def _package(tmp_path, run_dirs, **kw):
 
 def test_package_chunk_applies_the_v23_table_fixes(tmp_path, monkeypatch):
     monkeypatch.setattr(pkg, "TIME_COLUMNS", {})
-    out = _package(tmp_path, _run_dir(tmp_path), event_digits=6, schema_version=tt.SCHEMA_VERSION,
+    out = _package(tmp_path, _run_dir(tmp_path), schema_version=tt.SCHEMA_VERSION,
                    tracker_detector_codes=True, fill_hit_index=True, hit_angles=True)
-    fh = out / "reco" / "tracker_hits" / "c.d.v23.reco.tracker_hits.events000000-000003.parquet"
-    fs = out / "truth" / "tracker_simhits" / "c.d.v23.truth.tracker_simhits.events000000-000003.parquet"
+    fh = out / "reco" / "tracker_hits" / "c.d.v23.reco.tracker_hits.events0000000-0000003.parquet"
+    fs = out / "truth" / "tracker_simhits" / "c.d.v23.truth.tracker_simhits.events0000000-0000003.parquet"
     assert sorted(p.name for p in out.rglob("*.parquet")) == sorted([fh.name, fs.name])
     h, s = pq.read_table(fh), pq.read_table(fs)
     assert h.column("event_id").to_pylist() == [0, 1, 2, 3]
@@ -349,7 +350,7 @@ def test_package_chunk_applies_the_v23_table_fixes(tmp_path, monkeypatch):
 
 def test_package_chunk_without_the_keys_writes_as_before(tmp_path, monkeypatch):
     monkeypatch.setattr(pkg, "TIME_COLUMNS", {})
-    out = _package(tmp_path, _run_dir(tmp_path))
+    out = _package(tmp_path, _run_dir(tmp_path), event_digits=0)
     fh = out / "reco" / "tracker_hits" / "c.d.v23.reco.tracker_hits.events0-3.parquet"
     h = pq.read_table(fh)
     assert h.schema.metadata is None and h.column("detector").to_pylist() == [[7, 255, 7]] * 4
@@ -371,7 +372,8 @@ def test_v23_configs_enable_the_table_fixes():
     for camp in ("hard_scatter", "full_pileup"):
         c = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/package_parquet_config.yaml"))
         assert c["tracker_detector_codes"] is True and c["fill_hit_index"] is True and c["hit_angles"] is True
-        assert c["event_digits"] == 6 and c["schema_version"] == tt.SCHEMA_VERSION
+        assert c["event_digits"] == tt.DEFAULT_EVENT_DIGITS == vlib.EVENT_DIGITS == 7      # one width everywhere
+        assert c["schema_version"] == tt.SCHEMA_VERSION
         d = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/digitization_config.yaml"))
         assert d["output_tracker_surfaces"] is True and "tracker_surfaces.csv" in d["provenance"]["outputs"]
 
@@ -386,16 +388,67 @@ def _packaged(tmp_path, name, table, obj="tracks"):
 
 def test_inventory_requires_the_padded_name_for_produced_objects_only(tmp_path):
     t = pa.table({"event_id": pa.array([0, 1, 2], pa.uint32())})
-    good = _packaged(tmp_path / "good", "p.reco.tracks.events000000-000002.parquet", t)
+    good = _packaged(tmp_path / "good", "p.reco.tracks.events0000000-0000002.parquet", t)
     r = checks.inventory(good, ["tracks"], 0, 2, 3, "p")
     assert r.passed and r.examined == 1
     old = _packaged(tmp_path / "old", "p.reco.tracks.events0-2.parquet", t)
     r = checks.inventory(old, ["tracks"], 0, 2, 3, "p")
-    assert not r.passed and any("not zero-padded to 6 digits" in d for d in r.details)
-    # a carried parent shard keeps its parent's unpadded name
+    assert not r.passed and any("not zero-padded to 7 digits" in d for d in r.details)
+    # a carried shard read under its parent's own prefix keeps the parent's name
     carried = _packaged(tmp_path / "carried", "q.truth.particles.events0-2.parquet", t, obj="particles")
     r = checks.inventory(carried, ["particles"], 0, 2, 3, "p", {"particles": {"prefix": "q", "windows": [(0, 2)]}})
     assert r.passed and r.examined == 1
+    # a carried shard linked under the release prefix follows the release rule (PU0 truth/particles)
+    for name, ok in (("p.truth.particles.events0000000-0000002.parquet", True), ("p.truth.particles.events0-2.parquet", False)):
+        c = _packaged(tmp_path / f"carried_{ok}", name, t, obj="particles")
+        r = checks.inventory(c, ["particles"], 0, 2, 3, "p", {"particles": {"prefix": "p", "windows": [(0, 2)]}})
+        assert r.passed == ok, r.details
+
+
+def test_names_above_999999_sort_by_event_range_and_are_parsed():
+    """PU0: 1,000 runs of 1,280 events, event ids up to 1,279,999."""
+    sys.path.insert(0, str(REPO / "scripts" / "production"))
+    import v23_control as vc
+    starts = list(range(0, 1_280_000, 1000))
+    names = [tt.shard_name("hard_scatter.ttbar.v23", "reco", "tracks", a, a + 999) for a in starts]
+    assert len({len(n) for n in names}) == 1                      # one width over the whole release
+    assert sorted(names) == names                                 # name order = event order, across 999,999
+    assert names[999].endswith("events0999000-0999999.parquet") and names[1000].endswith("events1000000-1000999.parquet")
+    six = [tt.shard_name("p", "reco", "tracks", a, a + 999, 6) for a in (999000, 1000000)]
+    assert sorted(six) != six                                     # what 6 digits would have done
+    link_range = re.compile(r"\.events(\d+)-(\d+)\.parquet$")    # link_version_objects.RANGE and the packager's readers
+    for a, n in zip(starts, names):
+        want = (a, a + 999)
+        assert n == vlib.shard_name("hard_scatter.ttbar.v23", "tracks", *want)
+        m = vlib.FNAME.match(n)
+        assert (int(m["a"]), int(m["b"])) == want == vlib.window_of(Path(n)) == vc._window_of(n)
+        m2 = link_range.search(n)
+        assert (int(m2.group(1)), int(m2.group(2))) == want
+    assert sorted(names, key=lambda n: vlib._window_key(Path(n))) == names
+
+
+def test_schema_footer_exception_is_the_named_carried_table_only(tmp_path):
+    import contracts
+    cdir = tmp_path / "contracts"
+    contracts.write(cdir)
+    assert list(vlib.FOOTER_EXEMPT_CARRIED) == ["particles"]
+    doc = json.loads((cdir / "particles_pu0.json").read_text())
+    assert "v21" in doc["carried"] and "FOOTER_EXEMPT_CARRIED" in doc["carried"]
+
+    def table(name):
+        fields = json.loads((cdir / f"{name}.json").read_text())["fields"]
+        import selftest
+        sch = pa.schema([pa.field(f["name"], selftest.ptype(f["type"]), nullable=f["nullable"]) for f in fields])
+        return pa.table({f.name: pa.array([0] if f.name == "event_id" else [[]], type=f.type) for f in sch}, schema=sch)
+
+    part = _packaged(tmp_path / "a", "p.truth.particles.events0000000-0000000.parquet", table("particles_pu0"), obj="particles")
+    names = {"particles": "particles_pu0"}
+    r = checks.schema(part, ["particles"], cdir, names, carried=("particles",))
+    assert r.passed and r.examined == 1 and list(r.thresholds["footer_exempt"]) == ["particles"]
+    assert not checks.schema(part, ["particles"], cdir, names).passed            # produced: footer required
+    pf = _packaged(tmp_path / "b", "p.reco.pfos.events0000000-0000000.parquet", table("pfos"), obj="pfos")
+    r = checks.schema(pf, ["pfos"], cdir, carried=("pfos",))                      # carried, but not the named table
+    assert not r.passed and r.thresholds["footer_exempt"] == {} and "footer metadata" in r.details[0]
 
 
 def test_identity_against_v22_expects_the_detector_column_by_name(tmp_path):
@@ -445,14 +498,16 @@ def test_finalize_expects_the_padded_names_when_the_config_says_so(tmp_path):
         return v
 
     def run(v, digits):
-        cfg.write_text(yaml.safe_dump({"campaign": "c", "dataset": "d", "version": "v23", "release_events": 150,
-                                       "chunk_size": 100, "objects": ["tracks"], "event_digits": digits,
-                                       "common": {"output_base_dir": str(v.parents[2])}}))
+        c = {"campaign": "c", "dataset": "d", "version": "v23", "release_events": 150, "chunk_size": 100,
+             "objects": ["tracks"], "common": {"output_base_dir": str(v.parents[2])}}
+        if digits is not None:
+            c["event_digits"] = digits
+        cfg.write_text(yaml.safe_dump(c))
         return subprocess.run([sys.executable, str(tool), str(cfg), "--approved-sha", sha], capture_output=True, text=True)
 
-    padded = build(6)
-    r = run(padded, 6)
+    padded = build(7)
+    r = run(padded, None)                      # no key: the packager's default width, 7
     assert r.returncode == 0 and (padded / ".git_commit_success").exists(), r.stdout + r.stderr
     unpadded = build(0)
-    r = run(unpadded, 6)                       # v22-style names under a v23 config: refused
+    r = run(unpadded, 7)                       # v22-style names under a v23 config: refused
     assert r.returncode != 0 and not (unpadded / ".git_commit_success").exists()

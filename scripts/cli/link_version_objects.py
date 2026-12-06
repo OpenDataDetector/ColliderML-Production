@@ -20,6 +20,13 @@ Default is a dry run; pass --apply to create the links.
   python link_version_objects.py --dataset-dir .../staging/simulation/full_pileup/ttbar \
       --parent-dataset-dir .../simulation/full_pileup/ttbar --parent v1 --version v23 \
       --runs 0 1562 --run-files edm4hep.root --terminal --apply
+
+  # v23 PU0 truth/particles, carried from v21 under the v23 name with the zero-padded event range
+  # of the packager (event_digits of the package config, default 7):
+  python link_version_objects.py --dataset-dir .../staging/simulation/hard_scatter/ttbar \
+      --parent-dataset-dir .../simulation/hard_scatter/ttbar --parent v21 --version v23 \
+      --parquet truth/particles --events 0 1279999 --terminal --rename-version \
+      --package-config configs_production/hard_scatter/ttbar/v23/package_parquet_config.yaml --apply
 """
 
 from __future__ import annotations
@@ -75,6 +82,9 @@ def plan(args) -> list[tuple[Path, Path]]:
                 if args.event_digits:
                     # v23 (Daniel 2026-12-06): zero-padded event range in the link name, target unchanged
                     w = args.event_digits
+                    if not args.rename_version:
+                        raise ValueError("--package-config/--event-digits pads the new version's names: "
+                                         "use it with --rename-version")
                     name = RANGE.sub(f".events{int(m.group(1)):0{w}d}-{int(m.group(2)):0{w}d}.parquet", name)
                 links.append((new / "parquet" / obj / name, _terminal(src) if args.terminal else src))
                 wins.append((int(m.group(1)), int(m.group(2))))
@@ -112,9 +122,11 @@ def main() -> int:
                    help="with --parquet: exact number of parent files per object (e.g. 1000 for PU200 v23)")
     p.add_argument("--rename-version", action="store_true",
                    help="name parquet links with the new version (third name field), target unchanged")
-    p.add_argument("--event-digits", type=int, default=0,
-                   help="zero-pad the event range of the parquet link names to this width (v23: 6); "
-                        "the parent's name is kept when 0")
+    p.add_argument("--package-config", default=None,
+                   help="the new version's package_parquet config: the parquet links get the zero-padded event "
+                        "range of its event_digits key (default 7), as the shards the packager writes")
+    p.add_argument("--event-digits", type=int, default=None,
+                   help="explicit width instead of --package-config; the parent's range is kept when neither is given")
     p.add_argument("--parent-name-version", default=None,
                    help="version written in the parent shard names (default: --parent)")
     p.add_argument("--protect", action="store_true",
@@ -125,6 +137,12 @@ def main() -> int:
         p.error("--parquet needs --events")
 
     args.parent_name_version = args.parent_name_version or args.parent
+    if args.package_config:
+        if args.event_digits is not None:
+            p.error("--package-config and --event-digits are alternatives")
+        import yaml
+        args.event_digits = int((yaml.safe_load(open(args.package_config)) or {}).get("event_digits", 7))
+    args.event_digits = args.event_digits or 0
     links = plan(args)
     for dst, src in links:
         if dst.is_symlink() and Path(os.readlink(dst)) == src:
