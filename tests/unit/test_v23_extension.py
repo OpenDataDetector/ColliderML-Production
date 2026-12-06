@@ -285,6 +285,20 @@ def test_audit_binds_the_truth_tables_to_their_producers(monkeypatch):
     assert not probs
     assert want == {"/v/runs/1/particles_full/p.parquet": ("producer", "reco_tables", 1),
                     "/v/runs/1/generator_particles/g.parquet": ("producer", "reco_tables", 1)}
+    # the surface table of every contributing run is an input of the packaged hit angles
+    monkeypatch.setattr(vc, "unit_state", lambda rec, cr_, stage, u, jobs: {
+        "state": "accepted", "rec": {"outputs": [{"path": p} for p in ["tracker_hits/h.parquet", "tracker_surfaces.csv", "particles/n.parquet"]]}})
+    hits = dict(cr, objects=["tracker_hits"], truth_tables={}, package_flags={"hit_angles": True})
+    want, probs = vc.expected_chunk_inputs({}, hits, 1, {}, None)
+    assert not probs and want == {"/v/runs/1/tracker_hits/h.parquet": ("producer", "digitization", 1),
+                                  "/v/runs/1/tracker_surfaces.csv": ("producer", "digitization", 1)}
+    want, _ = vc.expected_chunk_inputs({}, dict(hits, package_flags={}), 1, {}, None)
+    assert list(want) == ["/v/runs/1/tracker_hits/h.parquet"]
+    import package_native_parquet as pnp
+    from utils import hit_angles as ha
+    assert ha.SURFACES_NAME == vc.SURFACES_FILE
+    monkeypatch.setattr(vc, "unit_state", lambda rec, cr_, stage, u, jobs: {
+        "state": "accepted", "rec": {"outputs": [{"path": p} for p in outs[stage]]}})
     legacy = dict(cr, objects=["generator_particles"], truth_tables={}, parent_names=["edm4hep.root", "generator_particles"],
                   parents={"1": {"generator_particles": {"files": {"g.parquet": {}}}}})
     want, probs = vc.expected_chunk_inputs({}, legacy, 1, {}, None)

@@ -86,6 +86,7 @@ SIM_INPUT = "edm4hep.root"      # Geant4 file: stat-only identity (frozen in the
 # v23 PU0 extension (Daniel 2026-12-06, decisions 4a and 11a): runs without a v21/v22 parent. The reco_tables stage
 # writes the run's truth tables from the Geant4 file (its config key truth_tables): particles_full (published as
 # truth/particles) and generator_particles. Their inputs besides the Geant4 file are two digitization outputs.
+SURFACES_FILE = "tracker_surfaces.csv"   # digitization output read by the packager for hit_angles (utils/hit_angles.py)
 TRUTH_FULL = "particles_full"
 TRUTH_GEN = "generator_particles"
 TRUTH_ACTS_INPUTS = ("particles", "particles.root")     # digitization outputs read for perigee and vertex_primary
@@ -1091,7 +1092,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
                 cr["objects"] = list(raw["objects"])
                 cr["prefix"] = f"{raw['campaign']}.{raw['dataset']}.{raw['version']}"
                 cr["package_flags"] = {k: raw.get(k) for k in ("track_covariance", "remap_particle_ids", "vertex_links",
-                                                                "sim_input_name")}
+                                                                "sim_input_name", "hit_angles")}
                 cr["package_flags"]["truth_completion_base"] = (raw.get("truth_completion") or {}).get("base_dir")
         if cr["n_runs"] * cr["run_size"] < cr["release_events"]:
             problems.append(f"{cname}: {cr['n_runs']} runs x {cr['run_size']} < release {cr['release_events']}")
@@ -1541,6 +1542,10 @@ def expected_chunk_inputs(rec: dict, cr: dict, unit: int, cache: dict, jobs) -> 
                 prod("digitization", obj)
             if fl.get("track_covariance") and obj in COV_FILES:
                 prod("digitization", COV_FILES[obj])
+            if fl.get("hit_angles") and obj == "tracker_hits":
+                # the packaged cluster-direction columns are computed from the run's surface table (the packager
+                # reads <run>/tracker_surfaces.csv for every contributing run)
+                prod("digitization", SURFACES_FILE)
             if fl.get("remap_particle_ids") and obj in ID_OBJECTS:
                 prod("digitization", "particles")
                 parent(g4)
