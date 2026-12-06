@@ -22,7 +22,9 @@ always produced:
 v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py and utils/hit_angles.py), each behind a config key:
 ``tracker_detector_codes`` (Release 1 detector code per tracker volume), ``fill_hit_index`` (tracker_simhits
 hit_index), ``hit_angles`` (the six cluster-direction columns of tracker_hits), ``schema_version`` (footer keys
-schema_version, table and column_notes) and ``event_digits``.
+schema_version, table and column_notes) and ``event_digits``. ``reduced_format`` (a mapping: schema_version, batch_events, compression_level,
+geometry_sha256, carried) also writes the reduced copy of every shard of the chunk under
+``<parquet>/reduced/<group>/<object>/`` (production/reduced_format/SPEC.md).
 
 Two conventions are inherited from convert_all.py deliberately, so the native
 path and the legacy path produce interchangeable datasets:
@@ -621,6 +623,7 @@ def package_chunk(
     truth_base_dir: Path | None = None,
     event_digits: int = tt.DEFAULT_EVENT_DIGITS,
     schema_version: str | None = None,
+    reduced_format: dict | None = None,
     tracker_detector_codes: bool = False,
     fill_hit_index: bool = False,
     hit_angles: bool = False,
@@ -863,6 +866,19 @@ def package_chunk(
                                          "status": "incomplete", "incomplete": incomplete,
                                          "inputs": inputs, "outputs": {}})
         raise RuntimeError(f"chunk {start_event}-{end_event}: incomplete objects {incomplete}")
+    if reduced_format:
+        # Daniel 2026-12-06 (decision 10): the reduced copy of every shard of the chunk, written and promoted with
+        # the standard shards and listed in the same chunk manifest (production/reduced_format/SPEC.md)
+        if not schema_version:
+            raise RuntimeError("reduced_format needs schema_version (the reduced tables name their source schema)")
+        import sys as _sys
+        _sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "production" / "reduced_format"))
+        import convert_reduced
+        reduced = convert_reduced.reduce_pending(pending, out_base, dataset_name_dot, start_event, end_event, token,
+                                                 reduced_format, schema_version, event_digits, _note_file)
+        pending += reduced
+        outputs += [final for _, final in reduced]
+        logger.info("reduced format: %d shards", len(reduced))
     tmp_of = {str(f): t for t, f in pending}
     outs = {str(f): {"size": tmp_of[str(f)].stat().st_size, "sha256": _sha256(tmp_of[str(f)])} for f in outputs}
     # promotion under a journal (utils/promotion_journal.py): an existing final shard (an explicitly replaced
@@ -1016,7 +1032,8 @@ def main() -> None:
             strict_joins=bool(config.get("strict_joins", False)),
             truth_base_dir=Path((config.get("truth_completion") or {})["base_dir"])
             if (config.get("truth_completion") or {}).get("base_dir") else None,
-            event_digits=event_digits, schema_version=schema_version, **table_fixes,
+            event_digits=event_digits, schema_version=schema_version,
+            reduced_format=config.get("reduced_format") or None, **table_fixes,
         )
 
     if release_events:

@@ -50,3 +50,12 @@ not all 0), mandatory in the chunk coverage when a tracker table is among the ob
 tracker_hits and tracker_simhits is named, and checked on both sides (v22 codes in the reference, Release 1
 codes in the candidate), every other column must be identical. Contracts regenerated (notes, `schema_version`).
 Self-test: 211 cases pass.
+
+## Reduced tables (decision 10 of 2026-12-06)
+
+`reduced_roundtrip.py` decodes every reduced shard of a chunk (`<version>/parquet/reduced/`, format in
+`../reduced_format/SPEC.md`) and compares it with the standard shard: `reduced_inventory`, `reduced_roundtrip`
+(exact columns bit for bit, lossy columns inside the declared bound) and `reduced_physics`. `chunk_verify.py chunk
+--reduced` runs the three, hashes the reduced shards into the report and makes them mandatory in `coverage`; the
+controller passes the flag when the package config has `reduced_format`. `python reduced_roundtrip.py --selftest`
+runs the injected-fault cases.

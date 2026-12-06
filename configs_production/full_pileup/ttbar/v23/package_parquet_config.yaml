@@ -60,6 +60,11 @@ fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a part
 hit_angles: true               # 5b: tracker_hits cluster-direction columns, from <run>/tracker_surfaces.csv
 schema_version: "colliderml-release2-v23.1"   # 5c: footer keys schema_version, table, column_notes
 event_digits: 7                # 5c: zero-padded shard names (events0000000-0000999; PU0 ids reach 1,279,999)
+reduced_format:                # decision 10: reduced copy of every shard under parquet/reduced/
+  schema_version: "colliderml-release2-v23.1-reduced.1"   # production/reduced_format/SPEC.md
+  geometry_sha256: "e683ff4bee758a340736d571115416f24014c9ba126a5f5b7d6dca7d5ebc283f"   # content digest of odd_geometry_lut.npz
+  batch_events: 10             # events per row group of a reduced shard
+  compression_level: 9         # zstd
 truth_completion:              # D8: base of particles_completed (Release 1, read-only)
   base_dir: "/global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/parquet/truth/particles"
 

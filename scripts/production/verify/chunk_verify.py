@@ -398,13 +398,16 @@ def verify_chunk(release_root, prefix, chunk_index, chunk_size, release_events, 
                  contracts_dir=str(HERE / "contracts"), particles_contract="particles_pu200", truth_dir=None,
                  carried=CARRIED_DEFAULT, approved_resources=None, tmpdir=None, summary_out=None, bz_t=3.0,
                  require_p11=True, d6_policy=True, truth_base=None, carried_frozen=None,
-                 require_resources=False) -> list[Result]:
+                 require_resources=False, reduced=False) -> list[Result]:
     """All checks of one chunk; run_dirs {run: native run dir} must cover the contributing runs. require_p11:
     the released P11 (E1) is mandatory when the chunk has the Pandora objects (False only for fixtures without
     Pandora sources). d6_policy: the signed D6 policy (track_numeric_d6, with the D7 vertex rule) instead of the
     strict track_numeric. truth_base: the v1 truth dir the produced PU200 truth/particles completes (D8; the
     truth_base_superset check becomes mandatory). carried_frozen: {obj: [frozen shard paths]} from the launch
-    record. require_resources: production; the released P11 needs the approved Pandora resources."""
+    record. require_resources: production; the released P11 needs the approved Pandora resources. reduced: the
+    chunk also has reduced shards (<parquet>/reduced/, decision 10 of 2026-12-06): reduced_roundtrip.check decodes
+    every one against its standard shard; the three results are mandatory and the reduced shards are hashed into
+    SHARDS like the standard ones."""
     a, b = chunk_window(chunk_index, chunk_size, release_events)
     ints = run_intersections(a, b, run_size)
     objects = list(objects)
@@ -460,7 +463,15 @@ def verify_chunk(release_root, prefix, chunk_index, chunk_size, release_events, 
         p11 = require_p11 and all(o in objects for o in ("tracks", "tracker_hits", "pfos", "calo_clusters", "calo_cells"))
         if p11:
             res.append(_guard("released_endpoint", released_endpoint, view, src, run_size, (a, b), bz_t, approved_resources))
-        res.append(coverage(res, b - a + 1, objects, p11, truth_base is not None))
+        if reduced:
+            import reduced_roundtrip
+            try:
+                res += reduced_roundtrip.check(release_root, view, prefix, (a, b), objects, SHARDS)
+            except Exception as e:  # noqa: BLE001  (never a pass, never a crash)
+                bad = Result("reduced_roundtrip", expected=1, examined=1)
+                bad.fail(f"exception: {e!r}")
+                res.append(bad)
+        res.append(coverage(res, b - a + 1, objects, p11, truth_base is not None, require_reduced=reduced))
         for k in SHARDS:            # shards read after the view (the truth base): hashed too
             if SHARDS[k] is None:
                 SHARDS[k] = hashlib.sha256(Path(k).read_bytes()).hexdigest()
@@ -586,7 +597,7 @@ PER_EVENT = {"tracker_columns": lambda n, objs: n * sum(o in objs for o in ("tra
              "vertex_truth_links": None, "truth_base_superset": lambda n, objs: n}
 
 
-def coverage(results, n_events, objects, require_p11=True, require_truth_base=False) -> Result:
+def coverage(results, n_events, objects, require_p11=True, require_truth_base=False, require_reduced=False) -> Result:
     """Every mandatory check ran with examined == expected; the event-level checks expected at least one unit per
     window event (an empty event is a unit; vertex checks count events, even those without vertices)."""
     r = Result("coverage", thresholds={"n_events": n_events})
@@ -608,6 +619,8 @@ def coverage(results, n_events, objects, require_p11=True, require_truth_base=Fa
         mandatory.append("released_endpoint")
     if require_truth_base:
         mandatory.append("truth_base_superset")
+    if require_reduced:
+        mandatory += ["reduced_inventory", "reduced_roundtrip", "reduced_physics"]
     for m in mandatory:
         r.expected += 1
         x = names.get(m)
@@ -1067,6 +1080,8 @@ def main(argv=None):
                                            "approved resources are taken from it and must match the arguments")
     c.add_argument("--campaign", help="campaign of the launch record (required with --launch-record)")
     c.add_argument("--truth-base", help="v1 truth/particles dir the produced truth completes (D8, PU200)")
+    c.add_argument("--reduced", action="store_true",
+                   help="the chunk has reduced shards under <release-root>/parquet/reduced: decode and compare them")
     c.add_argument("--manifest", action="append", default=[],
                    help="chunk manifest / attempt record of the source packaging attempt (repeatable); its sha256 "
                         "is recorded and its output hashes must equal the shards read")
@@ -1139,6 +1154,8 @@ def main(argv=None):
                 raise SystemExit("full_pileup truth/particles is produced (D8): the launch record must name its truth_base")
             if Path(a.contracts).resolve() != (Path(rec["verifier"]["dir"]) / "contracts").resolve():
                 raise SystemExit("--contracts is not the frozen verifier's contracts directory")
+            if bool(a.reduced) != bool((cr.get("package_flags") or {}).get("reduced_format")):
+                raise SystemExit("--reduced differs from the launch record (package config key reduced_format)")
             # r9 H8: the particles contract is the campaign's frozen one, by name
             want_pc = (cr.get("verify") or {}).get("particles_contract")
             if a.particles_contract != want_pc:
@@ -1154,7 +1171,8 @@ def main(argv=None):
         run_dirs = {run: rr / str(run) for run, _, _ in run_intersections(win[0], win[1], a.run_size)}
         out = verify_chunk(a.release_root, a.prefix, a.chunk, a.chunk_size, a.release_events, a.run_size, run_dirs,
                            objects, a.contracts, a.particles_contract, a.truth_dir, carried, res_d, a.tmpdir, a.summary,
-                           truth_base=a.truth_base, carried_frozen=frozen, require_resources=bool(a.launch_record))
+                           truth_base=a.truth_base, carried_frozen=frozen, require_resources=bool(a.launch_record),
+                           reduced=a.reduced)
         # source packaging attempt: its manifest's outputs must be the shards read, byte for byte
         man = {}
         src = Result("source_manifest", thresholds={"manifests": a.manifest})
@@ -1194,7 +1212,7 @@ def main(argv=None):
                       "resources_sha256": hashlib.sha256(_canonical(res_d)).hexdigest() if res_d else None,
                       "summary_sha256": summary_sha, "source_manifests": man,
                       "launch_record": str(Path(a.launch_record).resolve()) if a.launch_record else None,
-                      "truth_base": a.truth_base, "carried_frozen": frozen}
+                      "truth_base": a.truth_base, "carried_frozen": frozen, "reduced": bool(a.reduced)}
     elif a.cmd == "reduce":
         paths = sorted(glob.glob(a.summaries))
         S = [json.loads(Path(p).read_text()) for p in paths]

@@ -1037,6 +1037,8 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
                 cr["package_flags"] = {k: raw.get(k) for k in ("track_covariance", "remap_particle_ids", "vertex_links",
                                                                 "sim_input_name")}
                 cr["package_flags"]["truth_completion_base"] = (raw.get("truth_completion") or {}).get("base_dir")
+                if raw.get("reduced_format"):      # decision 10: the chunk also writes and verifies reduced shards
+                    cr["package_flags"]["reduced_format"] = dict(raw["reduced_format"])
         if cr["n_runs"] * cr["run_size"] < cr["release_events"]:
             problems.append(f"{cname}: {cr['n_runs']} runs x {cr['run_size']} < release {cr['release_events']}")
         cr["parent_names"] = list(cs.get("parents", [SIM_INPUT]))
@@ -1463,12 +1465,12 @@ def expected_chunk_inputs(rec: dict, cr: dict, unit: int, cache: dict, jobs) -> 
             if fl.get("remap_particle_ids") and obj in ID_OBJECTS:
                 prod("digitization", "particles")
                 parent(g4)
-    if "vertices" in cr["objects"] and fl.get("vertex_links"):
-        for obj, fs in cr["carried"].items():
-            if obj == "particles":
-                for f in fs:
-                    if _overlaps(f, s0, e0):
-                        want[f] = ("carried", obj)
+    reduced_carried = set((fl.get("reduced_format") or {}).get("carried") or [])   # read for their reduced copy
+    for obj, fs in cr["carried"].items():
+        if (obj == "particles" and "vertices" in cr["objects"] and fl.get("vertex_links")) or obj in reduced_carried:
+            for f in fs:
+                if _overlaps(f, s0, e0):
+                    want[f] = ("carried", obj)
     tb = cr.get("truth_base")
     if tb and tb["object"] in cr["objects"]:
         for f, m in tb["shards"].items():
@@ -1692,7 +1694,8 @@ def _reconcile(rec, cr, cname, v, apply, purge_failed) -> int:
             if (stage, u) in held:
                 continue                    # its writer still runs
             actions.append(("rollback", ad, None, None, None, None, stage, u))
-    for tmp in glob.glob(str(v / "parquet" / "*" / "*" / ".*.tmp")):
+    for tmp in glob.glob(str(v / "parquet" / "*" / "*" / ".*.tmp")) + \
+            glob.glob(str(v / "parquet" / "reduced" / "*" / "*" / ".*.tmp")):
         w = _window_of(Path(tmp).name.rsplit(".", 2)[0].lstrip("."))
         if w is not None and ("package_parquet", w[0] // cr["chunk_size"]) not in held:
             actions.append(("tmp", Path(tmp), None, None, None, None, "package_parquet", w[0] // cr["chunk_size"]))
@@ -1881,6 +1884,10 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
         mand |= {"released_endpoint", "pfo_track_kinematics"}
     if cr.get("truth_base"):
         mand.add("source_manifest")
+    if (cr.get("package_flags") or {}).get("reduced_format"):
+        mand |= {"reduced_inventory", "reduced_roundtrip", "reduced_physics"}
+        if not meta.get("reduced"):
+            probs.append("the report did not verify the reduced shards")
     for m in sorted(mand):
         if m not in res:
             probs.append(f"mandatory check {m} absent")
@@ -2995,6 +3002,8 @@ def verify_chunk_cmd(rec: dict, record_path: str, cname: str, i: int, tmpdir: st
            "--launch-record", str(Path(record_path).resolve()), "--campaign", cname, "--manifest", st["record"]]
     if cr.get("truth_base"):
         cmd += ["--truth-base", cr["truth_base"]["dir"]]
+    if (cr.get("package_flags") or {}).get("reduced_format"):
+        cmd += ["--reduced"]
     if tmpdir:
         cmd += ["--tmpdir", tmpdir]
     env = verifier_env()        # r9 H9: sources only (no bytecode read or written), digests checked before and after

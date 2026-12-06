@@ -141,6 +141,7 @@ TRACKING_EXTRA = (
 
 
 SCHEMA_VERSION = "colliderml-release2-v23.1"   # = postprocessing/utils/tracker_tables.SCHEMA_VERSION
+REDUCED_GEOMETRY_SHA256 = "e683ff4bee758a340736d571115416f24014c9ba126a5f5b7d6dca7d5ebc283f"   # reduced_format/colliderml_reduced/odd_geometry_lut.npz
 
 
 V1_TRUTH = "/global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/parquet/truth/particles"
@@ -228,6 +229,13 @@ def build(src, dst, kind, base):
             "hit_angles: true               # 5b: tracker_hits cluster-direction columns, from <run>/tracker_surfaces.csv\n"
             f"schema_version: \"{SCHEMA_VERSION}\"   # 5c: footer keys schema_version, table, column_notes\n"
             "event_digits: 7                # 5c: zero-padded shard names (events0000000-0000999; PU0 ids reach 1,279,999)\n"
+            "reduced_format:                # decision 10: reduced copy of every shard under parquet/reduced/\n"
+            f"  schema_version: \"{SCHEMA_VERSION}-reduced.1\"   # production/reduced_format/SPEC.md\n"
+            f"  geometry_sha256: \"{REDUCED_GEOMETRY_SHA256}\"   # content digest of odd_geometry_lut.npz\n"
+            f"  batch_events: {100 if campaign == 'hard_scatter' else 10}             # events per row group of a reduced shard\n"
+            "  compression_level: 9         # zstd\n"
+            + ("  carried: [particles]         # PU0 truth/particles is a link to v21: its reduced copy is written here\n"
+               if campaign == "hard_scatter" else "")
         )
         if campaign == "full_pileup":
             # D8 (Daniel 2026-11-28): truth/particles is produced, not carried: the Release 1 rows unchanged plus
