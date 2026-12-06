@@ -26,7 +26,7 @@ rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTI
   full_pileup: {digitization: 0.0248, pandora_reco: 0.0350, reco_tables: 0.0118, package_parquet: 0.0100, verify: 0.0300}
   hard_scatter: {digitization: 0.0312, pandora_reco: 0.0154, reco_tables: 0.0152, package_parquet: 0.0046, verify: 0.0150}
 required_image_ids:            # freeze refuses an image tag that resolves to another id
-  localhost/colliderml/sw:pr-8-vtxlinks-20261121b: e2df4e398a0106266d2a18226208f237d25f3d4211dc8ff25b7f07663b0ecd97
+  ghcr.io/opendatadetector/colliderml-sim:20261206: b0b028ba7000b889573d5b991265a198b21a7a34650f8869a2ed9b7d416fb130
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
   ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
 require_tracking_bound: true   # release inventory and the finalizer need the P5 result over the frozen sample
@@ -53,7 +53,9 @@ frozen_tracking_sample:        # P5 run lists (verify/chunk_verify.py FROZEN_TRA
 approved_resources:            # sha256 of the Pandora settings and photon likelihood (same in reco:20261106 and reco:20261127)
   pandora_settings: 87c1f0ae82069b4233e0e1be66f1b4eac1491e307679cfdd65871b9a5ae46a2f
   photon_likelihood: 40114152283839ddd8156c47b3c04fdfcd84cbe1e500b48e5f3da33b423e3cbc
-registry_digests:              # pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md)
+registry_digests:              # reco pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md),
+                               # sim pushed 2026-12-06 (image/colliderml-sim/, testbed/v23_plan/r10/simimage/RECORD.md)
+  ghcr.io/opendatadetector/colliderml-sim:20261206: "sha256:f8ab1a326058d0a997a44fb1d71035fd983e68abd5a53b25e514651967c21820"
   ghcr.io/opendatadetector/colliderml-reco:20261127: "sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
 campaigns:
   full_pileup:

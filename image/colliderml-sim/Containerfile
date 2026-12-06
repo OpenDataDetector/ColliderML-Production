@@ -1,0 +1,26 @@
+# ColliderML simulation and tracking image: the Open Data Detector software image (pinned by digest) plus the
+# vertex-track link writer (image/vertex_track_links). Build with ./build.sh, which checks both input files.
+ARG BASE_IMAGE_NAME=ghcr.io/opendatadetector/sw
+ARG BASE_IMAGE_DIGEST=sha256:31dc28312308e87d7406c1b494b1eed46e6ae743c3dc9f9bb239e45e9bc5f08c
+FROM ${BASE_IMAGE_NAME}@${BASE_IMAGE_DIGEST}
+# The last step ends with ldconfig: the base image's /etc/ld.so.cache predates its onnxruntime install in
+# /usr/local/lib. The pilot image (podman-hpc build, which refreshes the cache in every RUN step) held the refreshed
+# cache; this line gives the same file with any engine.
+COPY lib/colliderml_vertex_links.cpython-313-x86_64-linux-gnu.so /spack/opt/spack/linux-x86_64/acts-44.99.99-colliderml-arrow-lnywcfu62aua4tljvjsnhvlqfdard7od/python/
+COPY VertexTrackLinkWriter.cpp /opt/colliderml/src/VertexTrackLinkWriter.cpp
+RUN mkdir -p /opt/colliderml && printf "base ghcr.io/opendatadetector/sw:pr-8 b88e6cd86940\nsource_sha256 da54e9c11d808c75683b3bcf8aa48ff7cbe7cbcac6899ce2505db613c992a8e0\nlib_sha256 950110ac204e4179d79fb98b0c806cacea27c3568a8403e78dfa83c5e5ac5ab3\n" > /opt/colliderml/IMAGE_INFO && ldconfig
+
+ARG BASE_IMAGE_NAME
+ARG BASE_IMAGE_DIGEST
+ARG SIM_VERSION=dev
+ARG CREATED=unknown
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="ColliderML simulation and tracking" \
+      org.opencontainers.image.description="Open Data Detector software image with the ACTS vertex-track link writer" \
+      org.opencontainers.image.version="${SIM_VERSION}" \
+      org.opencontainers.image.created="${CREATED}" \
+      org.opencontainers.image.source="https://github.com/OpenDataDetector/ColliderML-Production" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.base.name="${BASE_IMAGE_NAME}@${BASE_IMAGE_DIGEST}" \
+      org.opencontainers.image.base.digest="${BASE_IMAGE_DIGEST}" \
+      org.opencontainers.image.documentation="https://github.com/OpenDataDetector/ColliderML-Production/tree/release/v23/image/colliderml-sim"

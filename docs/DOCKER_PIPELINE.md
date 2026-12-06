@@ -55,15 +55,16 @@ The two builds have the same detector description: the files differ only in
 
 `reco/vertices` gets the columns `track_ids`, `track_weights`,
 `truth_interaction` and `truth_interaction_dz` only when digitisation runs in
-a sim image with the `colliderml_vertex_links` module. That image is not
-published: build it from `image/vertex_track_links/` on top of `sw:pr-8` and
-pass it with `--sim-image`. The development configs set
+a sim image with the `colliderml_vertex_links` module. That image is
+`ghcr.io/opendatadetector/colliderml-sim:20261206` (`sw:pr-8` plus the module,
+recipe in `image/colliderml-sim/`); pass it with `--sim-image`. The default
+sim image is still `sw:pr-8`. The development configs set
 `vertexing_track_links: auto` and `vertex_links: auto`: with the public
 `sw:pr-8` the chain runs without the links, with the patched image it writes
 them.
 
 ```bash
-./scripts/cli/run_pipeline_docker.sh --channel ttbar --sim-image <image with the writer>
+./scripts/cli/run_pipeline_docker.sh --channel ttbar --sim-image ghcr.io/opendatadetector/colliderml-sim:20261206
 ```
 
 ## Options

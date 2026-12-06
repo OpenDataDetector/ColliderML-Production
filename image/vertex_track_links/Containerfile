@@ -4,3 +4,5 @@ COPY VertexTrackLinkWriter.cpp /opt/colliderml/src/VertexTrackLinkWriter.cpp
 RUN mkdir -p /opt/colliderml && printf "base ghcr.io/opendatadetector/sw:pr-8 b88e6cd86940\nsource_sha256 da54e9c11d808c75683b3bcf8aa48ff7cbe7cbcac6899ce2505db613c992a8e0\nlib_sha256 950110ac204e4179d79fb98b0c806cacea27c3568a8403e78dfa83c5e5ac5ab3\n" > /opt/colliderml/IMAGE_INFO
 # Built 2026-11-21 as localhost/colliderml/sw:pr-8-vtxlinks-20261121b, image id e2df4e398a0106266d2a18226208f237d25f3d4211dc8ff25b7f07663b0ecd97
 # (previous build 20261121, id 8e292ac8..., is superseded: pointer arithmetic replaced by an address lookup)
+# Published copy: ghcr.io/opendatadetector/colliderml-sim:20261206, recipe in image/colliderml-sim/ (same two files, base
+# pinned by digest, built with plain podman).

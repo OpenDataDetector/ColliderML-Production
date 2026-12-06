@@ -146,8 +146,14 @@ def sub_once(pattern, repl, text, name):
     return new
 
 
-SIM_IMAGE = "localhost/colliderml/sw:pr-8-vtxlinks-20261121b"   # sw:pr-8 + VertexTrackLinkWriter (image/vertex_track_links)
-SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr8_vtxlinks_20261121b.tar"
+# Tracking and packaging image (Daniel, 2026-12-06): sw:pr-8 (pinned by digest) + VertexTrackLinkWriter, published as
+# ghcr.io/opendatadetector/colliderml-sim:20261206 (manifest digest
+# sha256:f8ab1a326058d0a997a44fb1d71035fd983e68abd5a53b25e514651967c21820, image id bae318f7..., recipe image/colliderml-sim/).
+# Same files as the pilot image localhost/colliderml/sw:pr-8-vtxlinks-20261121b (id e2df4e39...), built with plain
+# podman so that it carries no podman-hpc ENV or annotation. The archive is a save of the published image; the
+# launch record binds the full image id and the registry digest.
+SIM_IMAGE = "ghcr.io/opendatadetector/colliderml-sim:20261206"
+SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/colliderml_sim_20261206.tar"
 # Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
 # ghcr.io/opendatadetector/colliderml-reco:20261127 (manifest digest
 # sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9, image id a61ba905..., ECAL gap
