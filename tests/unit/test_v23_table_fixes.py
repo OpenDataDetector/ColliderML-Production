@@ -1,6 +1,6 @@
 """v23 table fixes (Daniel 2026-12-06, decisions 5a, 5b, 5c): Release 1 detector codes for the tracker volumes,
-tracker_simhits.hit_index, the tracker_hits cluster-direction columns, footer metadata, zero-padded shard names
-and the readers of those names."""
+tracker_simhits.hit_index, the dropped columns (pfos.goodness_of_pid, the six tracker_hits angle columns), the
+per-version geometry table, footer metadata, zero-padded shard names and the readers of those names."""
 import ast
 import hashlib
 import json
@@ -20,7 +20,7 @@ sys.path.insert(0, str(REPO / "scripts" / "postprocessing"))
 sys.path.insert(0, str(REPO / "scripts" / "production" / "verify"))
 pytest.importorskip("scipy")
 pkg = pytest.importorskip("package_native_parquet")
-from utils import hit_angles as ha  # noqa: E402
+from utils import tracker_geometry as tg  # noqa: E402
 from utils import tracker_tables as tt  # noqa: E402
 from utils.detector_enums import TRACKER_DETECTOR_CODES  # noqa: E402
 
@@ -125,71 +125,100 @@ def test_hit_index_refuses_overflow_and_bad_times():
         tt.fill_hit_index(_simhits([[1, 1]], [[0.0, float("nan")]]))
 
 
-# ------------------------------------------------------------------------------------------------ 5b angles
-SURF_HEADER = ",".join(ha.SURFACE_COLUMNS)
+# ------------------------------------------------------------------------------------------------ D16 geometry
+ANGLES = ["local_eta", "local_phi", "global_eta", "global_phi", "eta_angle", "phi_angle"]
+SURF_HEADER = ",".join(tg.SOURCE_COLUMNS)
 
 
 def _surfaces(tmp_path, rows):
-    p = tmp_path / ha.SURFACES_NAME
+    tmp_path.mkdir(parents=True, exist_ok=True)
+    p = tmp_path / tg.SOURCE_NAME
     p.write_text(SURF_HEADER + "\n" + "".join(",".join(repr(x) for x in r) + "\n" for r in rows))
     return p
 
 
-# a barrel-like module at x = 100: u = +y, v = +z, n = u x v = +x; thickness 0.2, pitch 0.1 x 0.5
-BARREL = [17, 2, 5, 100.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.1, 0.5]
+# a barrel-like module at x = 100: u = +y, v = +z, n = u x v = +x; thickness 0.2, pitch 0.1 x 0.5, 600 x 216 cells
+BARREL = [17, 2, 5, 100.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 0.2, 0.1, 0.5, 600, 216]
 # an endcap-like module at z = 500: u = +x, v = +y, n = +z
-ENDCAP = [18, 4, 9, 50.0, 0.0, 500.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.125, 0.05, 0.05]
+ENDCAP = [18, 4, 9, 50.0, 0.0, 500.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.125, 0.05, 0.05, 660, 1360]
 
 
-def test_surface_table_roundtrip_and_validation(tmp_path):
-    s = ha.read_surfaces(_surfaces(tmp_path, [ENDCAP, BARREL]))
-    assert len(s["key"]) == 2 and np.all(np.diff(s["key"].astype(np.int64)) > 0)
-    (tmp_path / "a").mkdir(); (tmp_path / "b").mkdir(); (tmp_path / "c").mkdir()
+def test_geometry_table_from_the_surface_file(tmp_path):
+    t = tg.read_source(_surfaces(tmp_path, [ENDCAP, BARREL]))
+    assert t.schema == tg.SCHEMA and t.num_rows == 2
+    assert t.column("volume_id").to_pylist() == [17, 18] and t.column("detector").to_pylist() == [1, 2]   # sorted, Release 1 codes
+    row = {c: t.column(c)[0].as_py() for c in t.column_names}
+    assert (row["layer_id"], row["surface_id"], row["cx"], row["uy"], row["vz"], row["nx"]) == (2, 5, 100.0, 1.0, 1.0, 1.0)
+    assert (row["thickness"], row["pitch0"], row["pitch1"], row["n_cells0"], row["n_cells1"]) == (0.2, 0.1, 0.5, 600, 216)
+    assert set(tg.COLUMN_NOTES) <= set(t.column_names) and "mm" in tg.COLUMN_NOTES["pitch0"]
+
+
+def test_geometry_source_validation(tmp_path):
     with pytest.raises(RuntimeError, match="duplicated"):
-        ha.read_surfaces(_surfaces(tmp_path / "a", [BARREL, BARREL]))
+        tg.read_source(_surfaces(tmp_path / "a", [BARREL, BARREL]))
     skew = list(BARREL); skew[6:9] = [0.0, 0.0, 1.0]            # u parallel to v
     with pytest.raises(RuntimeError, match="orthonormal"):
-        ha.read_surfaces(_surfaces(tmp_path / "b", [skew]))
+        tg.read_source(_surfaces(tmp_path / "b", [skew]))
     with pytest.raises(RuntimeError, match="missing"):
-        ha.read_surfaces(tmp_path / "c" / ha.SURFACES_NAME)
-    (tmp_path / "c" / ha.SURFACES_NAME).write_text("volume_id,layer_id\n17,2\n")
+        tg.read_source(tmp_path / "c" / tg.SOURCE_NAME)
+    (tmp_path / "c").mkdir()
+    (tmp_path / "c" / tg.SOURCE_NAME).write_text("volume_id,layer_id\n17,2\n")
     with pytest.raises(RuntimeError, match="header"):
-        ha.read_surfaces(tmp_path / "c" / ha.SURFACES_NAME)
+        tg.read_source(tmp_path / "c" / tg.SOURCE_NAME)
+    zero = list(BARREL); zero[16] = 0.0
+    with pytest.raises(RuntimeError, match="> 0"):
+        tg.read_source(_surfaces(tmp_path / "d", [zero]))
+    calo = list(BARREL); calo[0] = 40
+    with pytest.raises(RuntimeError, match="no detector code"):
+        tg.read_source(_surfaces(tmp_path / "e", [calo]))
 
 
-def test_angles_of_a_known_module(tmp_path):
-    s = ha.read_surfaces(_surfaces(tmp_path, [BARREL, ENDCAP]))
-    a = ha.compute(s, np.array([17, 18], np.uint8), np.array([2, 4], np.uint16), np.array([5, 9], np.uint32),
-                   np.array([2, 1], np.uint16), np.array([4, 3], np.uint16),
-                   np.array([100.0, 50.0], np.float32), np.array([0.0, 0.0], np.float32), np.array([100.0, 500.0], np.float32))
-    # barrel: L = (2 * 0.1, 4 * 0.5, 0.2) along (u, v, n) = (0.2, 2.0, 0.2); G = (n, u, v) components (0.2, 0.2, 2.0)
-    assert a["local_eta"][0] == pytest.approx(np.arcsinh(0.2 / np.hypot(0.2, 2.0)), rel=1e-6)
-    assert a["local_phi"][0] == pytest.approx(np.arctan2(2.0, 0.2), rel=1e-6)
-    assert a["global_eta"][0] == pytest.approx(np.arcsinh(2.0 / np.hypot(0.2, 0.2)), rel=1e-6)
-    assert a["global_phi"][0] == pytest.approx(np.pi / 4, rel=1e-6)
-    # hit at (100, 0, 100): d = (1, 0, 1) / sqrt 2 -> d.n = d.v, d.u = 0
-    assert a["phi_angle"][0] == pytest.approx(np.pi / 2, rel=1e-6)
-    assert a["eta_angle"][0] == pytest.approx(np.pi / 4, rel=1e-6)
-    # endcap: hit at (50, 0, 500): d.n = 500, d.u = 50, d.v = 0
-    assert a["phi_angle"][1] == pytest.approx(np.arctan2(500.0, 50.0), rel=1e-6)
-    assert a["eta_angle"][1] == pytest.approx(np.pi / 2, rel=1e-6)
-    assert a["local_eta"][1] == pytest.approx(np.arcsinh(0.125 / np.hypot(0.05, 0.15)), rel=1e-6)
-    assert all(v.dtype == np.float32 for v in a.values())
+def test_geometry_table_is_one_file_per_version_with_footer(tmp_path):
+    src = _surfaces(tmp_path / "run0", [BARREL, ENDCAP])
+    v = tmp_path / "c" / "d" / "v23"
+    f = tg.write(src, v, "c.d.v23", tt.SCHEMA_VERSION)
+    assert f == v / "geometry" / "tracker_surfaces" / "c.d.v23.geometry.tracker_surfaces.parquet"
+    assert f == vlib.geometry_file(v, "c.d.v23") and [p.name for p in f.parent.iterdir()] == [f.name]
+    t = pq.read_table(f)
+    m = {k.decode(): x.decode() for k, x in t.schema.metadata.items()}
+    assert m["schema_version"] == tt.SCHEMA_VERSION and m["table"] == "geometry/tracker_surfaces"
+    assert "strip length" in json.loads(m["column_notes"])["pitch1"]
+    before = f.read_bytes()
+    assert tg.write(src, v, "c.d.v23", tt.SCHEMA_VERSION) == f and f.read_bytes() == before     # same geometry: kept
+    other = list(BARREL); other[15] = 0.3
+    with pytest.raises(RuntimeError, match="differs"):                                           # another geometry: refused
+        tg.write(_surfaces(tmp_path / "run1", [other, ENDCAP]), v, "c.d.v23", tt.SCHEMA_VERSION)
+    # the verifier's check on the written table
+    import contracts
+    contracts.write(tmp_path / "contracts")
+    r = checks.tracker_surfaces(v, "c.d.v23", tmp_path / "contracts")
+    assert r.passed and r.examined == 3, r.details
+    assert [(x.name, str(x.type), x.nullable) for x in tg.SCHEMA] == [
+        (c["name"], c["type"], c["nullable"]) for c in json.loads((tmp_path / "contracts/tracker_surfaces.json").read_text())["fields"]]
 
 
-def test_angles_blocked_computation_equals_one_block(tmp_path):
-    s = ha.read_surfaces(_surfaces(tmp_path, [BARREL, ENDCAP]))
-    rng = np.random.default_rng(1)
-    n = 57
-    pick = rng.integers(0, 2, n)
-    args = (np.where(pick, 18, 17).astype(np.uint8), np.where(pick, 4, 2).astype(np.uint16),
-            np.where(pick, 9, 5).astype(np.uint32), rng.integers(1, 9, n).astype(np.uint16),
-            rng.integers(1, 9, n).astype(np.uint16), *(rng.normal(0, 300, n).astype(np.float32) for _ in range(3)))
-    a, b = ha.compute(s, *args, block=10), ha.compute(s, *args)
-    assert all(np.array_equal(a[c], b[c]) for c in ha.ANGLE_COLUMNS)
+def test_surface_writer_reads_pitch_thickness_and_cells_from_the_digitisation_config():
+    import importlib.util          # scripts/simulation/utils: another package named utils
+    spec = importlib.util.spec_from_file_location("tracker_surfaces_t", REPO / "scripts/simulation/utils/tracker_surfaces.py")
+    ts = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(ts)
+    assert ts.COLUMNS == tg.SOURCE_COLUMNS and ts.NAME == tg.SOURCE_NAME
+    seg = ts.segmentation_by_volume(json.loads((REPO / "scripts/simulation/odd-full-geo-digi-config.json").read_text()))
+    assert sorted(seg) == sorted(RELEASE1)
+    assert seg[17] == pytest.approx((0.125, 0.05, 0.05, 336, 1440)) and seg[24] == pytest.approx((0.2, 0.08, 0.5, 600, 216))
+    assert seg[29] == pytest.approx((0.25, 0.1, 108.0, 960, 1))
+    entry = {"volume": 16, "value": {"geometric": {"thickness": 0.1, "segmentation": {"binningdata": [
+        {"bins": 10, "min": -1.0, "max": 1.0, "value": "binX", "type": "equidistant"},
+        {"bins": 4, "min": -2.0, "max": 2.0, "value": "binY", "type": "equidistant"}]}}}}
+    assert ts.segmentation_by_volume({"entries": [entry]}) == {16: (0.1, 0.2, 1.0, 10, 4)}
+    with pytest.raises(ValueError, match="volume-level"):
+        ts.segmentation_by_volume({"entries": [{**entry, "layer": 2}]})
+    with pytest.raises(ValueError, match="geometric"):
+        ts.segmentation_by_volume({"entries": [{"volume": 16, "value": {"smearing": []}}]})
 
 
-def _angle_hits(vol, lay, surf, zero=True):
+def _angle_hits(vol, lay, surf):
+    """tracker_hits as the ACTS writer of the image leaves them: the six angle columns present and 0."""
     n = [len(v) for v in vol]
     f32 = pa.list_(pa.float32())
     cols = {"event_id": pa.array(range(len(vol)), pa.uint32()),
@@ -199,47 +228,9 @@ def _angle_hits(vol, lay, surf, zero=True):
             "size_loc1": pa.array([[2] * k for k in n], pa.list_(pa.uint16())),
             "x": pa.array([[100.0] * k for k in n], f32), "y": pa.array([[1.0] * k for k in n], f32),
             "z": pa.array([[30.0] * k for k in n], f32)}
-    for c in ha.ANGLE_COLUMNS:
+    for c in ANGLES:
         cols[c] = pa.array([[0.0] * k for k in n], f32)
     return pa.table(cols, schema=pa.schema([pa.field(k, v.type, nullable=(k == "event_id")) for k, v in cols.items()]))
-
-
-def test_fill_hit_angles_keeps_the_schema_and_fills_every_hit(tmp_path):
-    s = ha.read_surfaces(_surfaces(tmp_path, [BARREL, ENDCAP]))
-    t = _angle_hits([[17, 18], [], [17]], [[2, 4], [], [2]], [[5, 9], [], [5]])
-    out = ha.fill_hit_angles(t, s)
-    assert out.schema == t.schema
-    for c in ha.ANGLE_COLUMNS:
-        v = out.column(c).to_pylist()
-        assert [len(x) for x in v] == [2, 0, 1] and all(np.isfinite(y) and y != 0 for x in v for y in x)
-    for c in ("volume_id", "x", "size_loc0"):
-        assert out.column(c).equals(t.column(c))
-
-
-def test_fill_hit_angles_refuses_an_unknown_surface(tmp_path):
-    s = ha.read_surfaces(_surfaces(tmp_path, [BARREL]))
-    with pytest.raises(RuntimeError, match="missing in the surface table"):
-        ha.fill_hit_angles(_angle_hits([[17, 17]], [[2, 2]], [[5, 6]]), s)
-
-
-def test_surface_writer_reads_pitch_and_thickness_from_the_digitisation_config():
-    import importlib.util          # scripts/simulation/utils: another package named utils
-    spec = importlib.util.spec_from_file_location("tracker_surfaces_t", REPO / "scripts/simulation/utils/tracker_surfaces.py")
-    ts = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(ts)
-    assert ts.COLUMNS == ha.SURFACE_COLUMNS and ts.NAME == ha.SURFACES_NAME
-    seg = ts.segmentation_by_volume(json.loads((REPO / "scripts/simulation/odd-full-geo-digi-config.json").read_text()))
-    assert sorted(seg) == sorted(RELEASE1)
-    assert seg[17] == pytest.approx((0.125, 0.05, 0.05)) and seg[24] == pytest.approx((0.2, 0.08, 0.5))
-    assert seg[29] == pytest.approx((0.25, 0.1, 108.0))
-    entry = {"volume": 16, "value": {"geometric": {"thickness": 0.1, "segmentation": {"binningdata": [
-        {"bins": 10, "min": -1.0, "max": 1.0, "value": "binX", "type": "equidistant"},
-        {"bins": 4, "min": -2.0, "max": 2.0, "value": "binY", "type": "equidistant"}]}}}}
-    assert ts.segmentation_by_volume({"entries": [entry]}) == {16: (0.1, 0.2, 1.0)}
-    with pytest.raises(ValueError, match="volume-level"):
-        ts.segmentation_by_volume({"entries": [{**entry, "layer": 2}]})
-    with pytest.raises(ValueError, match="geometric"):
-        ts.segmentation_by_volume({"entries": [{"volume": 16, "value": {"smearing": []}}]})
 
 
 # ------------------------------------------------------------------------------------------------ 5c
@@ -307,6 +298,8 @@ def _run_dir(tmp_path, n_events=4):
     sim = sim.append_column(pa.field("detector", pa.list_(pa.uint8()), nullable=False),
                             pa.array([[V22[v] for v in ev] for ev in vol], pa.list_(pa.uint8())))
     sim = sim.append_column(pa.field("volume_id", pa.list_(pa.uint8()), nullable=False), pa.array(vol, pa.list_(pa.uint8())))
+    sim = sim.append_column("layer_id", pa.array([[2, 2, 2]] * n_events, pa.list_(pa.uint16())))
+    sim = sim.append_column("surface_id", pa.array([[5, 5, 5]] * n_events, pa.list_(pa.uint32())))
     for name, t in (("tracker_hits", hits), ("tracker_simhits", sim)):
         (run / name).mkdir(parents=True)
         # native order is not ascending
@@ -324,10 +317,14 @@ def _package(tmp_path, run_dirs, **kw):
     return out
 
 
+DROP = {"tracker_hits": ANGLES}
+
+
 def test_package_chunk_applies_the_v23_table_fixes(tmp_path, monkeypatch):
     monkeypatch.setattr(pkg, "TIME_COLUMNS", {})
+    monkeypatch.setattr(pkg, "DROP_COLUMNS", DROP)
     out = _package(tmp_path, _run_dir(tmp_path), schema_version=tt.SCHEMA_VERSION,
-                   tracker_detector_codes=True, fill_hit_index=True, hit_angles=True)
+                   tracker_detector_codes=True, fill_hit_index=True, tracker_surfaces=True)
     fh = out / "reco" / "tracker_hits" / "c.d.v23.reco.tracker_hits.events0000000-0000003.parquet"
     fs = out / "truth" / "tracker_simhits" / "c.d.v23.truth.tracker_simhits.events0000000-0000003.parquet"
     assert sorted(p.name for p in out.rglob("*.parquet")) == sorted([fh.name, fs.name])
@@ -335,17 +332,34 @@ def test_package_chunk_applies_the_v23_table_fixes(tmp_path, monkeypatch):
     assert h.column("event_id").to_pylist() == [0, 1, 2, 3]
     assert h.column("detector").to_pylist() == [[1, 4, 1]] * 4 == s.column("detector").to_pylist()
     assert s.column("hit_index").to_pylist() == [[2, 0, 1]] * 4
-    for c in ha.ANGLE_COLUMNS:
-        assert all(v != 0 and np.isfinite(v) for ev in h.column(c).to_pylist() for v in ev)
+    assert not set(ANGLES) & set(h.column_names) and {"size_loc0", "size_loc1"} <= set(h.column_names)
+    dropped = json.loads(h.schema.metadata[b"dropped_columns"])
+    assert sorted(dropped) == sorted(ANGLES) and all("ATLAS dump features, not defined for ODD hits" in v for v in dropped.values())
     for t, table in ((h, "reco/tracker_hits"), (s, "truth/tracker_simhits")):
         m = {k.decode(): v.decode() for k, v in t.schema.metadata.items()}
         assert m["schema_version"] == tt.SCHEMA_VERSION and m["table"] == table
         assert "Release 1" in json.loads(m["column_notes"])["detector"]
-    assert "phi_angle" in json.loads(h.schema.metadata[b"column_notes"])
     assert "hit_index" in json.loads(s.schema.metadata[b"column_notes"])
+    # the version's geometry table: one file next to parquet/, with every surface the hits lie on
+    g = out.parent / "geometry" / "tracker_surfaces" / "c.d.v23.geometry.tracker_surfaces.parquet"
+    assert g.is_file() and pq.read_table(g).num_rows == 2
     # the verifier's rules hold on the packaged tables
     r = checks.tracker_columns(out.parent)
     assert r.passed and r.examined == 8, r.details
+    import contracts
+    contracts.write(tmp_path / "contracts")
+    r = checks.tracker_surfaces(out.parent, "c.d.v23", tmp_path / "contracts", out.parent)
+    assert r.passed and r.examined == 1 + 2 + 2, r.details
+    r = checks.schema(out.parent, ["tracker_hits", "tracker_simhits"], tmp_path / "contracts")
+    assert r.thresholds["schema_version"]["tracker_hits"] == tt.SCHEMA_VERSION
+    assert not [d for d in r.details if "dropped_columns" in d or "extra" in d], r.details
+
+
+def test_package_chunk_refuses_angle_columns_left_in_the_table(tmp_path, monkeypatch):
+    monkeypatch.setattr(pkg, "TIME_COLUMNS", {})
+    with pytest.raises(RuntimeError, match="still in the table"):        # config without the drop
+        _package(tmp_path, _run_dir(tmp_path), schema_version=tt.SCHEMA_VERSION)
+    assert not list((tmp_path / "parquet").rglob("*.parquet"))
 
 
 def test_package_chunk_without_the_keys_writes_as_before(tmp_path, monkeypatch):
@@ -355,27 +369,75 @@ def test_package_chunk_without_the_keys_writes_as_before(tmp_path, monkeypatch):
     h = pq.read_table(fh)
     assert h.schema.metadata is None and h.column("detector").to_pylist() == [[7, 255, 7]] * 4
     assert all(v == 0 for ev in h.column("phi_angle").to_pylist() for v in ev)
+    assert not (out.parent / "geometry").exists()
     r = checks.tracker_columns(out.parent)
     assert not r.passed and r.failed == 8
 
 
-def test_package_chunk_hit_angles_needs_the_surface_table(tmp_path, monkeypatch):
+def test_package_chunk_geometry_needs_the_surface_file_of_run_0(tmp_path, monkeypatch):
     monkeypatch.setattr(pkg, "TIME_COLUMNS", {})
+    monkeypatch.setattr(pkg, "DROP_COLUMNS", DROP)
     runs = _run_dir(tmp_path)
-    (runs[0] / ha.SURFACES_NAME).unlink()
+    (runs[0] / tg.SOURCE_NAME).unlink()
     with pytest.raises(RuntimeError, match="tracker_surfaces.csv"):
-        _package(tmp_path, runs, hit_angles=True)
-    assert not list((tmp_path / "parquet").rglob("*.parquet"))       # nothing promoted
+        _package(tmp_path, runs, schema_version=tt.SCHEMA_VERSION, tracker_surfaces=True)
+    assert not list((tmp_path / "parquet").rglob("*.parquet")) and not (tmp_path / "geometry").exists()   # nothing promoted
+    # packaging itself no longer needs the file
+    out = _package(tmp_path, runs, schema_version=tt.SCHEMA_VERSION)
+    assert len(list(out.rglob("*.parquet"))) == 2
 
 
 def test_v23_configs_enable_the_table_fixes():
     for camp in ("hard_scatter", "full_pileup"):
         c = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/package_parquet_config.yaml"))
-        assert c["tracker_detector_codes"] is True and c["fill_hit_index"] is True and c["hit_angles"] is True
+        assert c["tracker_detector_codes"] is True and c["fill_hit_index"] is True and c["tracker_surfaces"] is True
+        assert "hit_angles" not in c
+        assert c["drop_columns"]["tracker_hits"] == ["time", "var_time"] + ANGLES
         assert c["event_digits"] == tt.DEFAULT_EVENT_DIGITS == vlib.EVENT_DIGITS == 7      # one width everywhere
         assert c["schema_version"] == tt.SCHEMA_VERSION
         d = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/digitization_config.yaml"))
         assert d["output_tracker_surfaces"] is True and "tracker_surfaces.csv" in d["provenance"]["outputs"]
+
+
+def test_angle_columns_are_dropped_and_named_everywhere():
+    """Daniel 2026-12-06 (D16): the six angle columns are ATLAS dump features, not defined for ODD hits."""
+    import contracts
+    c = json.loads((REPO / "scripts/production/verify/contracts/tracker_hits.json").read_text())
+    names = [f["name"] for f in c["fields"]]
+    assert not set(ANGLES) & set(names) and {"size_loc0", "size_loc1", "n_channels", "sum_activation"} <= set(names)
+    assert sorted(c["dropped_columns"]) == sorted(ANGLES)
+    assert all("ATLAS dump features, not defined for ODD hits" in v for v in c["dropped_columns"].values())
+    assert tt.DROPPED_COLUMNS["tracker_hits"] == contracts.DROPPED_COLUMNS["tracker_hits"] == c["dropped_columns"]
+    assert list(vlib.ANGLE_COLUMNS) == ANGLES
+    assert checks.V23_DROPPED_VS_V22 == {"pfos": ("goodness_of_pid",), "tracker_hits": tuple(ANGLES)}
+    assert checks.V23_NATIVE_DROPPED_VS_V22 == {"pfos": ("goodness_of_pid",)}
+    assert not (REPO / "scripts/postprocessing/utils/hit_angles.py").exists()
+
+
+def test_identity_against_v22_names_the_dropped_angle_columns(tmp_path):
+    def packaged(name, table):
+        d = tmp_path / name / "tracker_hits"
+        d.mkdir(parents=True)
+        pq.write_table(table, d / "tracker_hits.parquet")
+        return tmp_path / name
+
+    full = _angle_hits([[17, 18], [17]], [[2, 4], [2]], [[5, 9], [5]])
+    v22, v23 = packaged("v22", full), packaged("v23", full.drop(ANGLES))
+    r = checks.identity(v22, v23, ["tracker_hits"], dropped=checks.V23_DROPPED_VS_V22)
+    assert r.passed and r.examined == 2 and r.thresholds["dropped"]["tracker_hits"] == ANGLES
+    r = checks.identity(v22, v23, ["tracker_hits"])                              # not named: missing columns
+    assert not r.passed and "columns missing in candidate" in r.details[0]
+    r = checks.identity(v22, v23, ["tracker_hits"], dropped={"tracker_hits": ANGLES[:5]})   # one of six not named
+    assert not r.passed and "['phi_angle']" in r.details[0]
+    r = checks.identity(v22, v22, ["tracker_hits"], dropped=checks.V23_DROPPED_VS_V22)      # candidate keeps them
+    assert not r.passed and "present in the candidate" in r.details[0]
+    filled = full.set_column(full.schema.get_field_index("eta_angle"), "eta_angle",
+                             pa.array([[0.0, 0.4], [0.0]], pa.list_(pa.float32())))
+    r = checks.identity(packaged("v22_filled", filled), v23, ["tracker_hits"], dropped=checks.V23_DROPPED_VS_V22)
+    assert not r.passed and "dropped column eta_angle holds information" in r.details[0]
+    # per-run tables: the image still writes the six columns, so they are compared like any other column
+    r = checks.identity(v22, v22, ["tracker_hits"], dropped=checks.V23_NATIVE_DROPPED_VS_V22)
+    assert r.passed
 
 
 # ------------------------------------------------------------------------------------------------ verifier
@@ -523,7 +585,7 @@ def test_goodness_of_pid_is_not_written_and_the_drop_is_stated():
     c = json.loads((REPO / "scripts/production/verify/contracts/pfos.json").read_text())
     assert "goodness_of_pid" not in [f["name"] for f in c["fields"]]
     assert list(c["dropped_columns"]) == ["goodness_of_pid"] and "Pandora sets no such quantity" in c["dropped_columns"]["goodness_of_pid"]
-    assert tt.DROPPED_COLUMNS == contracts.DROPPED_COLUMNS == {"pfos": c["dropped_columns"]}
+    assert tt.DROPPED_COLUMNS["pfos"] == contracts.DROPPED_COLUMNS["pfos"] == c["dropped_columns"]
     for camp in ("hard_scatter", "full_pileup"):
         cfg = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/package_parquet_config.yaml"))
         assert cfg["drop_columns"]["pfos"] == ["goodness_of_pid"]
@@ -572,9 +634,9 @@ def test_identity_against_v22_names_the_dropped_column(tmp_path):
         return tmp_path / name
 
     v22, v23 = native("v22", _pfo_table(True)), native("v23", _pfo_table(False))
-    assert checks.V23_DROPPED_VS_V22 == {"pfos": ("goodness_of_pid",)}
+    assert checks.V23_DROPPED_VS_V22["pfos"] == checks.V23_NATIVE_DROPPED_VS_V22["pfos"] == ("goodness_of_pid",)
     r = checks.identity(v22, v23, ["pfos"], dropped=checks.V23_DROPPED_VS_V22)
-    assert r.passed and r.examined == 2 and r.thresholds["dropped"] == {"pfos": ["goodness_of_pid"]}
+    assert r.passed and r.examined == 2 and r.thresholds["dropped"]["pfos"] == ["goodness_of_pid"]
     r = checks.identity(v22, v23, ["pfos"])                                  # not named: a missing column
     assert not r.passed and "columns missing in candidate: ['goodness_of_pid']" in r.details[0]
     r = checks.identity(v22, v22, ["pfos"], dropped=checks.V23_DROPPED_VS_V22)   # candidate still holds it
@@ -584,3 +646,19 @@ def test_identity_against_v22_names_the_dropped_column(tmp_path):
     assert not r.passed and "holds information in the reference" in r.details[0]
     with pytest.raises(ValueError, match="no drop rule"):                    # no blanket ignore
         checks.identity(v22, v23, ["pfos"], dropped={"pfos": ("energy",)})
+
+
+def test_chunk_manifest_names_the_geometry_table_outside_inputs_and_outputs(tmp_path, monkeypatch):
+    """The controller audits a chunk's inputs and the finalizer its outputs against the chunk's tables: the
+    geometry table and its source are recorded under their own key."""
+    monkeypatch.setattr(pkg, "TIME_COLUMNS", {})
+    monkeypatch.setattr(pkg, "DROP_COLUMNS", DROP)
+    runs = _run_dir(tmp_path)
+    man = tmp_path / "provenance" / "package_parquet" / "chunk0_inputs.json"
+    out = _package(tmp_path, runs, schema_version=tt.SCHEMA_VERSION, tracker_surfaces=True, manifest_path=man)
+    m = json.loads(man.read_text())
+    g = out.parent / "geometry" / "tracker_surfaces" / "c.d.v23.geometry.tracker_surfaces.parquet"
+    assert m["geometry"]["path"] == str(g) and m["geometry"]["sha256"] == hashlib.sha256(g.read_bytes()).hexdigest()
+    assert m["geometry"]["source_sha256"] == hashlib.sha256((runs[0] / tg.SOURCE_NAME).read_bytes()).hexdigest()
+    assert len(m["outputs"]) == 2 and str(g) not in m["outputs"]
+    assert not [k for k in m["inputs"] if k.endswith(tg.SOURCE_NAME)]

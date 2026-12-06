@@ -19,10 +19,11 @@ always produced:
     (START and END are zero-padded to the config key event_digits, default 7: events0000000-0000999;
      event_digits: 0 writes the unpadded names of v22 and earlier)
 
-v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py and utils/hit_angles.py), each behind a config key:
+v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py), each behind a config key:
 ``tracker_detector_codes`` (Release 1 detector code per tracker volume), ``fill_hit_index`` (tracker_simhits
-hit_index), ``hit_angles`` (the six cluster-direction columns of tracker_hits), ``schema_version`` (footer keys
-schema_version, table and column_notes) and ``event_digits``.
+hit_index), ``schema_version`` (footer keys schema_version, table, column_notes, dropped_columns),
+``event_digits`` and ``tracker_surfaces`` (the version's geometry table, utils/tracker_geometry.py, written
+once with the chunk that holds event 0, from run 0's tracker_surfaces.csv).
 
 Two conventions are inherited from convert_all.py deliberately, so the native
 path and the legacy path produce interchangeable datasets:
@@ -68,7 +69,7 @@ from utils.particle_id_map import ID_COLUMNS, RunParticleMap  # noqa: E402
 from utils import truth_completion as tcomp  # noqa: E402
 from utils import promotion_journal as pj  # noqa: E402
 from utils import tracker_tables as tt  # noqa: E402
-from utils import hit_angles as ha  # noqa: E402
+from utils import tracker_geometry as tg  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -623,7 +624,7 @@ def package_chunk(
     schema_version: str | None = None,
     tracker_detector_codes: bool = False,
     fill_hit_index: bool = False,
-    hit_angles: bool = False,
+    tracker_surfaces: bool = False,
 ) -> None:
     """Write one output file per object for the event window [start_event, end_event].
 
@@ -638,8 +639,9 @@ def package_chunk(
     ``event_digits`` zero-pads the event range of the shard names; ``schema_version`` writes the footer keys
     schema_version, table and column_notes; ``tracker_detector_codes`` sets `detector` of tracker_hits and
     tracker_simhits to the Release 1 code of the hit's volume; ``fill_hit_index`` numbers the simhits of each
-    particle by true_time; ``hit_angles`` fills the six cluster-direction columns of tracker_hits from the run's
-    tracker_surfaces.csv (see utils/tracker_tables.py, utils/hit_angles.py)."""
+    particle by true_time (utils/tracker_tables.py); ``tracker_surfaces`` writes the version's geometry table
+    <version>/geometry/tracker_surfaces/ from run 0's tracker_surfaces.csv when the chunk holds event 0, and
+    needs schema_version (utils/tracker_geometry.py)."""
     t0 = time.time()
     strict = strict_joins or manifest_path is not None
     expected = end_event - start_event + 1
@@ -733,8 +735,6 @@ def package_chunk(
             if not schema_version:
                 return schema
             notes = dict(tt.COLUMN_NOTES.get(published_name, {}))
-            if hit_angles and obj == "tracker_hits":
-                notes.update(ha.COLUMN_NOTES)
             return tt.table_metadata(schema, group, published_name, schema_version, notes,
                                      tt.DROPPED_COLUMNS.get(published_name))
 
@@ -801,9 +801,6 @@ def package_chunk(
                 if fill_hit_index and obj == "tracker_simhits":
                     # after the id remap: the simhits of one released particle_id are numbered together
                     table = tt.fill_hit_index(table)
-                if hit_angles and obj == "tracker_hits":
-                    _note_file(run_dir / ha.SURFACES_NAME)
-                    table = ha.fill_hit_angles(table, ha.read_surfaces(run_dir / ha.SURFACES_NAME))
                 table = _slice_and_offset(table, local_start, local_stop, abs_run * run_size)
                 if table.num_rows == 0:
                     continue
@@ -847,6 +844,26 @@ def package_chunk(
             incomplete.append(obj)
         logger.info("wrote %s (rows=%d, events=%d)", out_file.name, rows, events_seen)
 
+    # The version's geometry table: one file, written with the chunk that holds event 0, before anything of the
+    # chunk is promoted (a missing or invalid source fails the chunk). It is not a shard of the chunk and its
+    # source is not a table input: the manifest lists both under "geometry" (path, sha256, source, source_sha256;
+    # the source's sha256 is also in the digitisation record of run 0), so "inputs" and "outputs" stay the
+    # chunk's tables, as the controller's input audit and the finalizer expect.
+    geometry = None
+    if tracker_surfaces and start_event == 0 and not incomplete:
+        if not schema_version:
+            raise RuntimeError("tracker_surfaces needs schema_version (the geometry table carries the footer keys)")
+        try:
+            src = run_dirs[0] / tg.SOURCE_NAME
+            gfile = tg.write(src, out_base.parent, dataset_name_dot, schema_version, compression)
+            geometry = {"path": str(gfile), "size": gfile.stat().st_size, "sha256": _sha256(gfile),
+                        "source": str(src), "source_sha256": _sha256(src)}
+            logger.info("geometry table %s", gfile)
+        except Exception:
+            for tmp_f, _ in pending:
+                tmp_f.unlink(missing_ok=True)
+            raise
+
     attempt_env = os.environ.get("COLLIDERML_ATTEMPT_DIR")
     # journal and backups: the run_stage attempt directory, or (standalone) a per-token directory as before
     journal_dir = Path(attempt_env) if attempt_env else \
@@ -876,6 +893,8 @@ def package_chunk(
     if completion or "particles_completed" in objects:
         man["truth_completion"] = {"base_dir": str(truth_base_dir), "added": completion,
                                    "added_rows": sum(len(v) for v in completion.values())}
+    if geometry:
+        man["geometry"] = geometry
     replacing = any(final.exists() for _, final in pending)
     man["replaced_backup"] = str(journal_dir / "replaced") if replacing else None
 
@@ -988,7 +1007,7 @@ def main() -> None:
     logger.info("sort_by_event_id=%s shared_hits_from_hit_ids=%s", sort_rows, shared_hits_from_hit_ids)
     event_digits = int(config.get("event_digits", tt.DEFAULT_EVENT_DIGITS))
     schema_version = config.get("schema_version") or None
-    table_fixes = {k: bool(config.get(k, False)) for k in ("tracker_detector_codes", "fill_hit_index", "hit_angles")}
+    table_fixes = {k: bool(config.get(k, False)) for k in ("tracker_detector_codes", "fill_hit_index", "tracker_surfaces")}
     logger.info("event_digits=%d schema_version=%s %s", event_digits, schema_version, table_fixes)
 
     release_events = config.get("release_events")

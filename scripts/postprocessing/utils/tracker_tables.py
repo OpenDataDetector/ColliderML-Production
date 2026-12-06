@@ -129,7 +129,10 @@ COLUMN_NOTES: dict[str, dict[str, str]] = {
 
 # Columns of earlier versions that v23 does not publish, with the reason; written to the footer key
 # dropped_columns (JSON {column: reason}) of the table and to the verifier contract.
+_ANGLE_REASON = ("dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22.")
 DROPPED_COLUMNS: dict[str, dict[str, str]] = {
+    "tracker_hits": {c: _ANGLE_REASON for c in
+                     ("local_eta", "local_phi", "global_eta", "global_phi", "eta_angle", "phi_angle")},
     "pfos": {
         "goodness_of_pid": "dropped in v23 (Daniel 2026-12-06, D15): Pandora sets no such quantity; k4GaudiPandora never fills the edm4hep goodnessOfPID field, and the column was 0 for every PFO in v22.",
     },

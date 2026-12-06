@@ -17,7 +17,7 @@ import pyarrow.parquet as pq
 
 from vlib import (ANGLE_COLUMNS, C_MM_PER_NS, EVENT_DIGITS, FNAME, FOOTER_EXEMPT_CARRIED, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result,
                   TRACKER_DETECTOR_RELEASE1, TRACKER_DETECTOR_V22, by_event, index_events, read, read_object, sha256,
-                  shard_name, shards, window_of, object_dir)
+                  geometry_file, shard_name, shards, window_of, object_dir)
 
 COV5 = ["d0", "z0", "phi", "theta", "qop"]
 
@@ -554,17 +554,22 @@ def _recoded_detector_ok(ref_row: dict, cand_row: dict) -> bool:
 
 _RECODE_RULES = {"detector": _recoded_detector_ok}
 
-# Columns of v22 that v23 does not hold, named one by one (Daniel 2026-12-06, D15). Such a column is not skipped:
-# it must be absent from the candidate and satisfy its rule in the reference (goodness_of_pid: 0 for every PFO,
-# so nothing is lost). A reference column missing in the candidate and not named here fails as before.
-V23_DROPPED_VS_V22 = {"pfos": ("goodness_of_pid",)}
+# Columns of v22 that v23 does not hold, named one by one (Daniel 2026-12-06, D15 and D16). Such a column is not
+# skipped: it must be absent from the candidate and satisfy its rule in the reference (0 for every PFO or hit, so
+# nothing is lost). A reference column missing in the candidate and not named here fails as before.
+#   V23_DROPPED_VS_V22         packaged tables: pfos.goodness_of_pid and the six tracker_hits angle columns;
+#   V23_NATIVE_DROPPED_VS_V22  per-run tables: goodness_of_pid only. The ACTS writer of the image still writes the
+#                              six angle columns (0) into the per-run tracker_hits and packaging drops them, so in
+#                              a per-run comparison they are ordinary columns that must be equal.
+V23_DROPPED_VS_V22 = {"pfos": ("goodness_of_pid",), "tracker_hits": ANGLE_COLUMNS}
+V23_NATIVE_DROPPED_VS_V22 = {"pfos": ("goodness_of_pid",)}
 
 
 def _all_zero(v) -> bool:
     return isinstance(v, list) and all(type(x) is float and x == 0.0 for x in v)
 
 
-_DROP_RULES = {"goodness_of_pid": _all_zero}
+_DROP_RULES = {"goodness_of_pid": _all_zero, **{c: _all_zero for c in ANGLE_COLUMNS}}
 
 
 def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None, dropped=None) -> Result:
@@ -632,6 +637,86 @@ def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None, dropped=No
     return r
 
 
+# ----------------------------------------------------------------------------------------------- D16
+def tracker_surfaces(version_dir, prefix, contract_dir, cand=None) -> Result:
+    """The version's geometry table (vlib.geometry_file). Unit = surface, plus one unit for the file.
+      * the file exists, its footer equals the tracker_surfaces contract (fields, schema_version, table
+        geometry/tracker_surfaces), and (volume_id, layer_id, surface_id) is unique;
+      * per surface: detector is the Release 1 code of volume_id; u, v unit and orthogonal, n = u x v (1e-6);
+        thickness, pitch0, pitch1, n_cells0, n_cells1 > 0;
+      * with cand: every (volume_id, layer_id, surface_id) of its tracker_hits and tracker_simhits shards is a row
+        of the table, and size_loc0 <= n_cells0, size_loc1 <= n_cells1 for every hit (unit = shard)."""
+    r = Result("tracker_surfaces", expected=1)
+    f = geometry_file(version_dir, prefix)
+    if not f.is_file():
+        r.examined += 1
+        r.fail(f"{f} missing")
+        return r
+    cdoc = json.loads((Path(contract_dir) / "tracker_surfaces.json").read_text())
+    s = pq.read_schema(f)
+    r.examined += 1
+    got = [(x.name, str(x.type), x.nullable) for x in s]
+    want = [(c["name"], c["type"], c.get("nullable", True)) for c in cdoc["fields"]]
+    meta = {k.decode(): v.decode() for k, v in (s.metadata or {}).items()}
+    want_meta = {"schema_version": cdoc.get("schema_version"), "table": "geometry/tracker_surfaces"}
+    if got != want:
+        r.fail(f"{f.name}: fields differ from the contract")
+        return r
+    if any(meta.get(k) != v for k, v in want_meta.items()):
+        r.fail(f"{f.name}: footer metadata {({k: meta.get(k) for k in want_meta})} != {want_meta}")
+    t = read(f)
+    col = lambda c: t.column(c).to_numpy()
+    n_s = t.num_rows
+    r.expected += n_s
+    r.examined += n_s
+    if n_s == 0:
+        r.fail(f"{f.name}: no surface")
+        return r
+    key = (col("volume_id").astype(np.uint64) << np.uint64(48)) | (col("layer_id").astype(np.uint64) << np.uint64(32)) \
+        | col("surface_id").astype(np.uint64)
+    bad = np.zeros(n_s, dtype=bool)
+    uk, cnt = np.unique(key, return_counts=True)
+    bad |= np.isin(key, uk[cnt > 1])
+    lut = np.full(256, 255, dtype=np.int64)
+    for v_, c_ in TRACKER_DETECTOR_RELEASE1.items():
+        lut[v_] = c_
+    bad |= (lut[col("volume_id")] != col("detector")) | (col("detector") == 255)
+    u, v, n = (np.stack([col(a + x) for x in "xyz"], 1) for a in "uvn")
+    with np.errstate(invalid="ignore"):
+        frame = np.maximum.reduce([np.abs(np.einsum("ij,ij->i", u, v)), np.linalg.norm(np.cross(u, v) - n, axis=1),
+                                   np.abs(np.linalg.norm(u, axis=1) - 1), np.abs(np.linalg.norm(v, axis=1) - 1)])
+        bad |= ~(frame <= 1e-6)
+        for c in ("thickness", "pitch0", "pitch1", "n_cells0", "n_cells1"):
+            bad |= ~(col(c) > 0)
+        bad |= ~np.isfinite(np.stack([col("cx"), col("cy"), col("cz")], 1)).all(axis=1)
+    for i in np.flatnonzero(bad):
+        r.fail(f"surface ({int(col('volume_id')[i])}, {int(col('layer_id')[i])}, {int(col('surface_id')[i])}): "
+               "duplicated, wrong detector code, frame not orthonormal, or a non-positive size")
+    if cand is not None:
+        order = np.argsort(key)
+        skey = key[order]
+        for obj in ("tracker_hits", "tracker_simhits"):
+            if not object_dir(cand, obj).is_dir():
+                continue
+            for sh in shards(cand, obj):
+                r.expected += 1
+                r.examined += 1
+                h = read(sh, ["volume_id", "layer_id", "surface_id"] + (["size_loc0", "size_loc1"] if obj == "tracker_hits" else []))
+                fl = lambda c: h.column(c).combine_chunks().flatten().to_numpy(zero_copy_only=False)
+                hk = (fl("volume_id").astype(np.uint64) << np.uint64(48)) | (fl("layer_id").astype(np.uint64) << np.uint64(32)) \
+                    | fl("surface_id").astype(np.uint64)
+                pos = np.clip(np.searchsorted(skey, hk), 0, len(skey) - 1)
+                miss = skey[pos] != hk
+                if miss.any():
+                    r.fail(f"{obj}: {sh.name}: {int(miss.sum())} hits on surfaces absent from the geometry table")
+                elif obj == "tracker_hits":
+                    row = order[pos]
+                    over = (fl("size_loc0") > col("n_cells0")[row]) | (fl("size_loc1") > col("n_cells1")[row])
+                    if over.any():
+                        r.fail(f"{obj}: {sh.name}: {int(over.sum())} clusters larger than the surface's cell counts")
+    return r
+
+
 # ----------------------------------------------------------------------------------------------- 5a, 5b
 def _flat(t, col):
     arr = t.column(col).combine_chunks()
@@ -644,8 +729,7 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
         volume);
       * tracker_simhits: hit_index is 0..n-1 over the simhits of one particle_id of the event, in non-decreasing
         true_time; 65535 exactly for the simhits without particle_id;
-      * tracker_hits: the six cluster-direction columns are finite, local_eta > 0, local_phi in [0, pi/2],
-        |eta_angle| and |phi_angle| <= pi, and in an event with hits none of the six columns is 0 for every hit."""
+    The six angle columns of earlier versions are not part of tracker_hits (D16): the schema check refuses them."""
     r = Result("tracker_columns", thresholds={"detector": {str(k): v for k, v in TRACKER_DETECTOR_RELEASE1.items()},
                                               "hit_index_unset": HIT_INDEX_UNSET})
     lut = np.full(256, 255, dtype=np.int64)
@@ -653,7 +737,7 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
         lut[v] = c
     for obj in objects:
         cols = ["event_id", "detector", "volume_id"] + \
-            (["hit_index", "particle_id", "true_time"] if obj == "tracker_simhits" else list(ANGLE_COLUMNS))
+            (["hit_index", "particle_id", "true_time"] if obj == "tracker_simhits" else [])
         for f in shards(cand, obj):
             t = read(f, cols)
             ev = t.column("event_id").to_numpy().astype(np.int64)
@@ -696,18 +780,6 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
                     with np.errstate(invalid="ignore"):
                         m[o[1:]] = ~first[1:] & ~(np.diff(ttv[o]) >= 0)
                     flag(m, "hit_index of a particle is not ordered in true_time")
-            else:
-                ang = {c: _flat(t, c)[1].to_numpy(zero_copy_only=False) for c in ANGLE_COLUMNS}
-                for c, a in ang.items():
-                    flag(~np.isfinite(a), f"{c} not finite")
-                    allzero = np.ones(len(ev), dtype=bool)
-                    np.logical_and.at(allzero, row, a == 0)
-                    flag(allzero & (np.diff(off) > 0), f"{c} is 0 for every hit of the event")
-                with np.errstate(invalid="ignore"):
-                    flag(~(ang["local_eta"] > 0), "local_eta <= 0")
-                    flag(~((ang["local_phi"] >= 0) & (ang["local_phi"] <= np.float32(np.pi / 2))), "local_phi outside [0, pi/2]")
-                    for c in ("eta_angle", "phi_angle"):
-                        flag(~(np.abs(ang[c]) <= np.float32(np.pi)), f"|{c}| > pi")
             r.expected += len(ev)
             r.examined += len(ev)
             for i in np.flatnonzero(bad):

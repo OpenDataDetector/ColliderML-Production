@@ -178,10 +178,14 @@ gross simplification and must never reach published data. The code default in
 omitted the key; the whole drift_beamspot campaign was digitised that way and re-run on
 2026-09-12. Audit any new digitisation: `size_loc0`/`size_loc1`/`n_channels`/
 `sum_activation` must be non-zero. `local_eta`, `local_phi`, `global_eta`, `global_phi`,
-`eta_angle`, `phi_angle` are zero in the per-run tables either way (Athena-dump-only fields
-in ACTS); from v23 the packaging stage fills them (`hit_angles: true`,
-`postprocessing/utils/hit_angles.py`) from the cluster size and the run's
-`tracker_surfaces.csv`, which the digitisation stage writes with `output_tracker_surfaces: true`.
+`eta_angle`, `phi_angle` are zero in the per-run tables either way (ATLAS-dump-only fields
+in ACTS); v23 drops them at packaging (`drop_columns`, named in the footer key
+`dropped_columns`) and publishes one geometry table per version instead,
+`geometry/tracker_surfaces/<prefix>.geometry.tracker_surfaces.parquet`: per sensitive surface the
+centre, the local axes u, v and the normal in global coordinates, thickness, pitch and cell counts
+(`postprocessing/utils/tracker_geometry.py`, config key `tracker_surfaces`; source: run 0's
+`tracker_surfaces.csv`, written by the digitisation stage with `output_tracker_surfaces: true`).
+A cluster covers `size_loc0 * pitch0` by `size_loc1 * pitch1`.
 
 Geometric emits NO reco-level time, by design: ColliderML has no calibrated time baseline,
 so truth time is published in `tracker_simhits.true_time` and users smear it themselves.
@@ -256,9 +260,9 @@ Caveats that belong in the dataset documentation:
 - **Eight `tracker_hits` columns are all zero** across the whole release:
   `time`, `var_time`, `local_eta`, `local_phi`, `global_eta`, `global_phi`,
   `eta_angle`, `phi_angle`. Time is zero by design (no reco time); the other six
-  are placeholders ACTS never fills outside the Athena dump reader. v23 fills these six in
-  packaging (definitions in `postprocessing/utils/hit_angles.py` and in the footer key
-  `column_notes`) and drops `time`, `var_time`.
+  are placeholders ACTS never fills outside the Athena dump reader. v23 drops all eight
+  (the six angle columns are ATLAS dump features, not defined for ODD hits) and names the six
+  in the footer key `dropped_columns`.
 - **Strip `x,y,z` is a nominal point.** For `subspace=1` hits the unmeasured
   coordinate is filled with zero, so the published position sits a median 31 mm
   (95th percentile 70 mm) from the true crossing. Fine for pixels (99th

@@ -1,15 +1,16 @@
-"""Per-run table of the tracker's sensitive surfaces, for the cluster-direction columns of reco/tracker_hits.
+"""Table of the tracker's sensitive surfaces, the source of the published geometry table.
 
-The ACTS Arrow measurement writer copies six cluster fields (localEta, localPhi, globalEta, globalPhi, etaAngle,
-phiAngle) that only the ATLAS dump reader fills; the geometric digitisation leaves them at 0. Packaging computes
-them (postprocessing/utils/hit_angles.py) and needs, per sensitive surface, the local frame, the sensor thickness
-and the readout pitch. This module writes that table from the tracking geometry and the digitisation config the
-run used, as `tracker_surfaces.csv` in the run directory (standard library only: no pyarrow next to the ACTS
-Arrow plugin).
+Written by the digitisation stage (config key output_tracker_surfaces) from the tracking geometry and the
+digitisation config the run used, as `tracker_surfaces.csv` in the run directory (standard library only: no
+pyarrow next to the ACTS Arrow plugin). The geometry is the same for every run of a version; packaging turns
+the file of run 0 into the one geometry table of the version (postprocessing/utils/tracker_geometry.py). With
+it the cluster columns of reco/tracker_hits have a physical size (size_loc0 * pitch0 by size_loc1 * pitch1
+across a sensor of the given thickness) and loc0, loc1 a frame.
 
 Columns: volume_id, layer_id, surface_id (GeometryIdentifier volume, layer, sensitive), cx cy cz (centre, mm),
 ux uy uz / vx vy vz (global unit vectors of the local loc0 / loc1 axes), nx ny nz (u x v), thickness (mm, from
-the digitisation config), pitch0, pitch1 (mm, bin width of the segmentation along loc0 / loc1).
+the digitisation config), pitch0, pitch1 (mm, cell width of the segmentation along loc0 / loc1; for the long
+strips pitch1 is the strip length), n_cells0, n_cells1 (number of cells along loc0 / loc1).
 """
 from __future__ import annotations
 
@@ -19,11 +20,11 @@ from pathlib import Path
 
 NAME = "tracker_surfaces.csv"
 COLUMNS = ["volume_id", "layer_id", "surface_id", "cx", "cy", "cz", "ux", "uy", "uz", "vx", "vy", "vz",
-           "nx", "ny", "nz", "thickness", "pitch0", "pitch1"]
+           "nx", "ny", "nz", "thickness", "pitch0", "pitch1", "n_cells0", "n_cells1"]
 
 
-def segmentation_by_volume(digi_config: dict) -> dict[int, tuple[float, float, float]]:
-    """{volume: (thickness, pitch0, pitch1)} from an ACTS geometric digitisation config. Only volume-level
+def segmentation_by_volume(digi_config: dict) -> dict[int, tuple[float, float, float, int, int]]:
+    """{volume: (thickness, pitch0, pitch1, n_cells0, n_cells1)} from an ACTS geometric digitisation config. Only volume-level
     entries with two equidistant bins (binX, binY) are accepted: anything else raises, since the cluster
     extent would then not be size x pitch."""
     out = {}
@@ -38,11 +39,12 @@ def segmentation_by_volume(digi_config: dict) -> dict[int, tuple[float, float, f
         if sorted(bins) != ["binX", "binY"] or any(b["type"] != "equidistant" for b in bins.values()):
             raise ValueError(f"volume {e['volume']}: segmentation is not equidistant binX, binY")
         pitch = [(bins[k]["max"] - bins[k]["min"]) / bins[k]["bins"] for k in ("binX", "binY")]
-        out[int(e["volume"])] = (float(g["thickness"]), float(pitch[0]), float(pitch[1]))
+        out[int(e["volume"])] = (float(g["thickness"]), float(pitch[0]), float(pitch[1]),
+                                 int(bins["binX"]["bins"]), int(bins["binY"]["bins"]))
     return out
 
 
-def surface_rows(tracking_geometry, segmentation: dict[int, tuple[float, float, float]]) -> list[list]:
+def surface_rows(tracking_geometry, segmentation: dict[int, tuple]) -> list[list]:
     """One row per sensitive surface of the volumes in `segmentation` (needs the ACTS python bindings)."""
     import acts
 
@@ -92,6 +94,6 @@ def write(tracking_geometry, digi_config_path, out_dir) -> Path:
         w = csv.writer(f)
         w.writerow(COLUMNS)
         for r in rows:
-            w.writerow(r[:3] + [repr(x) for x in r[3:]])
+            w.writerow(r[:3] + [repr(x) for x in r[3:-2]] + r[-2:])
     tmp.replace(out)
     return out

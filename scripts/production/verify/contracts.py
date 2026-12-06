@@ -63,15 +63,10 @@ CONTRACTS = {
         ("var_loc1", F, "mm^2", "> 0 for 2D measurements", False),
         ("subspace", U8, "", "", False), ("x", F, "mm", "", False), ("y", F, "mm", "", False), ("z", F, "mm", "", False),
         ("detector", U8, "", DET_NOTE, False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
-        ("surface_id", U32, "", "", False), ("size_loc0", U16, "", "", False), ("size_loc1", U16, "", "", False),
-        ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False),
-        ("local_eta", F, "", "cluster direction L = (size_loc0 * pitch0, size_loc1 * pitch1, thickness) in the surface "
-                             "frame (u = loc0, v = loc1, n = u x v): asinh(L_n / hypot(L_u, L_v)); > 0", False),
-        ("local_phi", F, "rad", "atan2(L_v, L_u); in [0, pi/2]", False),
-        ("global_eta", F, "", "pseudorapidity of L rotated to the global frame", False),
-        ("global_phi", F, "rad", "azimuth of L rotated to the global frame", False),
-        ("eta_angle", F, "rad", "atan2(d.n, d.v), d = unit vector from the origin to the hit", False),
-        ("phi_angle", F, "rad", "atan2(d.n, d.u), d = unit vector from the origin to the hit", False)]] + [
+        ("surface_id", U32, "", "", False),
+        ("size_loc0", U16, "", "cells along loc0; times pitch0 of geometry/tracker_surfaces: cluster extent in mm", False),
+        ("size_loc1", U16, "", "cells along loc1; times pitch1 of geometry/tracker_surfaces: cluster extent in mm", False),
+        ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False)]] + [
         fld("particle_ids", LL(U64), note="MCParticle indices contributing to the measurement; no 0"),
         fld("simhit_ids", LL(U32), note="indices into truth/tracker_simhits of the same event", nullable=False)],
     "tracker_simhits": [EV] + [fld(n, L(t), u, note, nullable=nn) for n, t, u, nn, note in [
@@ -116,6 +111,20 @@ CONTRACTS = {
         ("endpoint_x", L(F), "mm"), ("endpoint_y", L(F), "mm"), ("endpoint_z", L(F), "mm"), ("color_a", L(I32), ""),
         ("color_b", L(I32), ""), ("parent_ids", LL(I64), ""), ("daughter_ids", LL(I64), "")]],
 }
+# The geometry table of a version (one file, no events): one row per sensitive tracker surface.
+CONTRACTS["tracker_surfaces"] = [
+    fld("volume_id", U8, "", "key (volume_id, layer_id, surface_id) as in tracker_hits and tracker_simhits", False),
+    fld("layer_id", U16, "", "", False), fld("surface_id", U32, "", "", False),
+    fld("detector", U8, "", DET_NOTE, False)] + [
+    fld(n, "double", u, note, False) for n, u, note in [
+        ("cx", "mm", "surface centre (local origin), global"), ("cy", "mm", ""), ("cz", "mm", ""),
+        ("ux", "", "unit vector of the loc0 axis, global"), ("uy", "", ""), ("uz", "", ""),
+        ("vx", "", "unit vector of the loc1 axis, global"), ("vy", "", ""), ("vz", "", ""),
+        ("nx", "", "unit normal, n = u x v"), ("ny", "", ""), ("nz", "", ""),
+        ("thickness", "mm", "sensor thickness of the digitisation; > 0"),
+        ("pitch0", "mm", "cell width along loc0; > 0"),
+        ("pitch1", "mm", "cell width along loc1 (long strips: the strip length); > 0")]] + [
+    fld("n_cells0", U32, "", "cells along loc0; > 0", False), fld("n_cells1", U32, "", "cells along loc1; > 0", False)]
 _P18 = [EV] + [fld(n, t, u, note) for n, t, u, note in [
     ("particle_id", L(U64), "", "MCParticle index"), ("pdg_id", L(I64), "", ""), ("mass", L(F), "GeV", ""),
     ("energy", L(F), "GeV", ""), ("charge", L(F), "e", ""), ("vx", L(F), "mm", ""), ("vy", L(F), "mm", ""),
@@ -131,7 +140,9 @@ CONTRACTS["particles_pu0"] = _P18 + [fld(n, t, u) for n, t, u in [
 
 
 # Columns of v22 that v23 does not publish (footer key dropped_columns of the table; checked by `schema`).
+_ANGLE_REASON = "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22."
 DROPPED_COLUMNS = {
+    "tracker_hits": {c: _ANGLE_REASON for c in ("local_eta", "local_phi", "global_eta", "global_phi", "eta_angle", "phi_angle")},
     "pfos": {"goodness_of_pid": "dropped in v23 (Daniel 2026-12-06, D15): Pandora sets no such quantity; k4GaudiPandora never fills the edm4hep goodnessOfPID field, and the column was 0 for every PFO in v22."},
 }
 

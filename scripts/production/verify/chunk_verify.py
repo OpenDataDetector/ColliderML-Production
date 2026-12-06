@@ -405,6 +405,9 @@ def verify_chunk(release_root, prefix, chunk_index, chunk_size, release_events, 
         trk_tables = tuple(o for o in ("tracker_hits", "tracker_simhits") if o in objects)
         if trk_tables:
             res.append(_guard("tracker_columns", checks.tracker_columns, view, trk_tables))
+            if chunk_index == 0:
+                # the version's one geometry table is written with chunk 0 and verified with it
+                res.append(_guard("tracker_surfaces", checks.tracker_surfaces, release_root, prefix, contracts_dir, view))
         if truth_base is not None and "particles" in objects and "particles" not in carried:
             res.append(_guard("truth_base_superset", truth_base_superset, view, truth_base, (a, b)))
         tobj = tuple(o for o in ("tracks", "truth_tracks") if o in objects)

@@ -908,8 +908,8 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
             log_level=LOG_LEVEL,
         )
 
-    # v23 (Daniel 2026-12-06, 5b): the local frame, thickness and pitch of every sensitive tracker surface, for
-    # the cluster-direction columns packaging fills in reco/tracker_hits (postprocessing/utils/hit_angles.py).
+    # v23 (Daniel 2026-12-06, D16): the local frame, thickness, pitch and cell counts of every sensitive tracker
+    # surface; packaging turns run 0's file into the version's geometry table (postprocessing/utils/tracker_geometry.py).
     if getattr(config, "output_tracker_surfaces", False):
         from utils import tracker_surfaces
         surfaces_file = tracker_surfaces.write(trackingGeometry, oddDigiConfig, output_dir)
