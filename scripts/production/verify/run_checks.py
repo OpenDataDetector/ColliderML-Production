@@ -45,8 +45,12 @@ def run_all(cand, prefix, first, last, chunk, objects, contracts, particles_cont
     exp = list(expected_events) if expected_events is not None else list(range(first, last + 1))
     res = [_guard("inventory", checks.inventory, cand, objects, first, last, chunk, prefix, object_spec),
            _guard("event_identity", checks.event_identity, cand, objects, first, last, exp, object_spec),
-           _guard("schema", checks.schema, cand, objects, contracts, {"particles": particles_contract}),
+           _guard("schema", checks.schema, cand, objects, contracts, {"particles": particles_contract},
+                  carried=tuple(object_spec or {})),
            _guard("links", checks.links, cand, exp, objects)]
+    trk_tables = tuple(o for o in ("tracker_hits", "tracker_simhits") if o in objects)
+    if trk_tables:
+        res.append(_guard("tracker_columns", checks.tracker_columns, cand, trk_tables))
     tobj = tuple(o for o in ("tracks", "truth_tracks") if o in objects)
     if tobj:
         res += [_guard("shared_hits", checks.shared_hits, cand, tobj),

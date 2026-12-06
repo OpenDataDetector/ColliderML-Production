@@ -87,7 +87,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 import checks  # noqa: E402
 from released_endpoint import released_endpoint  # noqa: E402
-from vlib import C_MM_PER_NS, FNAME, GROUP, Result, by_event, object_dir, read_object, write_results  # noqa: E402
+from vlib import C_MM_PER_NS, FNAME, GROUP, Result, by_event, object_dir, read_object, shard_name, write_results  # noqa: E402
 
 BLOCK_CHUNKS = 50          # homogeneity block (PU200: 20 blocks of 5000 events; PU0: 1 chunk per block when < 50 chunks)
 HOMOGENEITY_Z = 5.0
@@ -166,7 +166,7 @@ def chunk_view(release_root, prefix, window, objects, carried=CARRIED_DEFAULT, t
                     problems.append(f"{obj}: carried shards {wins} do not tile the chunk {a}-{b}")
                 spec[obj] = {"prefix": hits[0][1]["prefix"], "windows": wins}
         else:
-            name = f"{prefix}.{g}.{obj}.events{a}-{b}.parquet"
+            name = shard_name(prefix, obj, a, b)      # zero-padded event range (v23)
             p = object_dir(Path(release_root), obj) / name
             if not p.exists():
                 problems.append(f"{obj}: {name} missing")
@@ -399,8 +399,12 @@ def verify_chunk(release_root, prefix, chunk_index, chunk_size, release_events, 
         exp = list(range(a, b + 1))
         res += [_guard("inventory", checks.inventory, view, objects, a, b, chunk_size, prefix, spec),
                 _guard("event_identity", checks.event_identity, view, objects, a, b, exp, spec),
-                _guard("schema", checks.schema, view, objects, contracts_dir, {"particles": particles_contract}),
+                _guard("schema", checks.schema, view, objects, contracts_dir, {"particles": particles_contract},
+                       carried=tuple(spec)),
                 _guard("links", checks.links, view, exp, objects)]
+        trk_tables = tuple(o for o in ("tracker_hits", "tracker_simhits") if o in objects)
+        if trk_tables:
+            res.append(_guard("tracker_columns", checks.tracker_columns, view, trk_tables))
         if truth_base is not None and "particles" in objects and "particles" not in carried:
             res.append(_guard("truth_base_superset", truth_base_superset, view, truth_base, (a, b)))
         tobj = tuple(o for o in ("tracks", "truth_tracks") if o in objects)
@@ -545,7 +549,8 @@ def track_numeric_d6(view, objects, ceiling=D6_CEILING, psd_rtol=1e-6) -> Result
     return r
 
 
-PER_EVENT = {"links": lambda n, objs: n * len(objs), "event_identity": lambda n, objs: n * len(objs),
+PER_EVENT = {"tracker_columns": lambda n, objs: n * sum(o in objs for o in ("tracker_hits", "tracker_simhits")),
+             "links": lambda n, objs: n * len(objs), "event_identity": lambda n, objs: n * len(objs),
              "time_units_window": None, "vertex_links_vs_source": None, "vertex_link_event_coverage": lambda n, objs: n,
              "vertices_vs_ntuple": lambda n, objs: n, "released_endpoint": lambda n, objs: n,
              "vertex_truth_links": None, "truth_base_superset": lambda n, objs: n}
@@ -557,6 +562,8 @@ def coverage(results, n_events, objects, require_p11=True, require_truth_base=Fa
     r = Result("coverage", thresholds={"n_events": n_events})
     names = {x.check: x for x in results}
     mandatory = ["chunk_view", "inventory", "event_identity", "schema", "links"]
+    if any(o in objects for o in ("tracker_hits", "tracker_simhits")):
+        mandatory.append("tracker_columns")
     if any(o in objects for o in ("tracks", "truth_tracks")):
         mandatory += ["shared_hits", "track_numeric_d6" if "track_numeric_d6" in names else "track_numeric"]
     if "pfos" in objects and "tracks" in objects:
@@ -1058,7 +1065,7 @@ def main(argv=None):
                     if real[rf] != (m or {}).get("sha256"):
                         src.fail(f"{Path(f).name}: read bytes differ from the manifest {Path(mp).name}")
         if a.manifest:
-            prod = {os.path.realpath(object_dir(Path(a.release_root), o) / f"{a.prefix}.{GROUP[o]}.{o}.events{win[0]}-{win[1]}.parquet")
+            prod = {os.path.realpath(object_dir(Path(a.release_root), o) / shard_name(a.prefix, o, win[0], win[1]))
                     for o in objects if o not in carried}
             for f in sorted(prod - covered):
                 src.fail(f"{Path(f).name}: produced shard not among the outputs of the given manifests")

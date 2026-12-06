@@ -115,7 +115,7 @@ deterministic); note the mapping in the dataset README if regeneration matters.
 `cli_utils.STAGE_SCRIPT_MAP`, driven like convert_all with `--chunk-index`.
 
 - Layout/naming matches convert_all and the published datasets:
-  `parquet/{truth,reco}/<object>/<campaign>.<dataset>.<version>.<group>.<object>.events<A>-<B>.parquet`
+  `parquet/{truth,reco}/<object>/<campaign>.<dataset>.<version>.<group>.<object>.events<A>-<B>.parquet` (v23: A and B zero-padded to 6 digits, `events000000-000999`)
   with truth = {particles, tracker_simhits}, reco = {tracker_hits, tracks,
   truth_tracks}.
 - Global event numbering: `event_id += run * run_size`, NO run_id column.
@@ -177,8 +177,11 @@ gross simplification and must never reach published data. The code default in
 `digi_and_reco.py` was smearing until 2026-09-11, which silently smeared any config that
 omitted the key; the whole drift_beamspot campaign was digitised that way and re-run on
 2026-09-12. Audit any new digitisation: `size_loc0`/`size_loc1`/`n_channels`/
-`sum_activation` must be non-zero. `local_eta`, `local_phi`, `eta_angle`, `phi_angle` stay
-zero either way (Athena-dump-only fields).
+`sum_activation` must be non-zero. `local_eta`, `local_phi`, `global_eta`, `global_phi`,
+`eta_angle`, `phi_angle` are zero in the per-run tables either way (Athena-dump-only fields
+in ACTS); from v23 the packaging stage fills them (`hit_angles: true`,
+`postprocessing/utils/hit_angles.py`) from the cluster size and the run's
+`tracker_surfaces.csv`, which the digitisation stage writes with `output_tracker_surfaces: true`.
 
 Geometric emits NO reco-level time, by design: ColliderML has no calibrated time baseline,
 so truth time is published in `tracker_simhits.true_time` and users smear it themselves.
@@ -253,7 +256,9 @@ Caveats that belong in the dataset documentation:
 - **Eight `tracker_hits` columns are all zero** across the whole release:
   `time`, `var_time`, `local_eta`, `local_phi`, `global_eta`, `global_phi`,
   `eta_angle`, `phi_angle`. Time is zero by design (no reco time); the other six
-  are placeholders ACTS never fills outside the Athena dump reader.
+  are placeholders ACTS never fills outside the Athena dump reader. v23 fills these six in
+  packaging (definitions in `postprocessing/utils/hit_angles.py` and in the footer key
+  `column_notes`) and drops `time`, `var_time`.
 - **Strip `x,y,z` is a nominal point.** For `subspace=1` hits the unmeasured
   coordinate is filled with zero, so the published position sits a median 31 mm
   (95th percentile 70 mm) from the true crossing. Fine for pixels (99th

@@ -16,6 +16,12 @@ always produced:
                                                 /reco/calo_clusters/   (Release 2, from reco_tables)
                                                 /reco/pfos/            (Release 2, from reco_tables)
         <campaign>.<dataset>.<version>.<group>.<object>.events<START>-<END>.parquet
+    (config key event_digits zero-pads START and END: v23 writes events000000-000999)
+
+v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py and utils/hit_angles.py), each behind a config key:
+``tracker_detector_codes`` (Release 1 detector code per tracker volume), ``fill_hit_index`` (tracker_simhits
+hit_index), ``hit_angles`` (the six cluster-direction columns of tracker_hits), ``schema_version`` (footer keys
+schema_version, table and column_notes) and ``event_digits``.
 
 Two conventions are inherited from convert_all.py deliberately, so the native
 path and the legacy path produce interchangeable datasets:
@@ -60,6 +66,8 @@ from utils.driver import iterate_and_process_chunks, local_events_for_run  # noq
 from utils.particle_id_map import ID_COLUMNS, RunParticleMap  # noqa: E402
 from utils import truth_completion as tcomp  # noqa: E402
 from utils import promotion_journal as pj  # noqa: E402
+from utils import tracker_tables as tt  # noqa: E402
+from utils import hit_angles as ha  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -610,6 +618,11 @@ def package_chunk(
     vertex_truth_dir: Path | None = None,
     strict_joins: bool = False,
     truth_base_dir: Path | None = None,
+    event_digits: int = 0,
+    schema_version: str | None = None,
+    tracker_detector_codes: bool = False,
+    fill_hit_index: bool = False,
+    hit_angles: bool = False,
 ) -> None:
     """Write one output file per object for the event window [start_event, end_event].
 
@@ -619,7 +632,13 @@ def package_chunk(
     native particles table and ``<run>/<sim_input_name>``.
 
     ``strict_joins`` makes the covariance join fail instead of packaging the table without
-    it (as a chunk manifest does), and requires one row per event."""
+    it (as a chunk manifest does), and requires one row per event.
+
+    ``event_digits`` zero-pads the event range of the shard names; ``schema_version`` writes the footer keys
+    schema_version, table and column_notes; ``tracker_detector_codes`` sets `detector` of tracker_hits and
+    tracker_simhits to the Release 1 code of the hit's volume; ``fill_hit_index`` numbers the simhits of each
+    particle by true_time; ``hit_angles`` fills the six cluster-direction columns of tracker_hits from the run's
+    tracker_surfaces.csv (see utils/tracker_tables.py, utils/hit_angles.py)."""
     t0 = time.time()
     strict = strict_joins or manifest_path is not None
     expected = end_event - start_event + 1
@@ -706,9 +725,16 @@ def package_chunk(
         group, published_name = OBJECT_LAYOUT[obj]
         out_dir = out_base / group / published_name
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_file = out_dir / (
-            f"{dataset_name_dot}.{group}.{published_name}.events{start_event}-{end_event}.parquet"
-        )
+        out_file = out_dir / tt.shard_name(dataset_name_dot, group, published_name, start_event, end_event,
+                                           event_digits)
+
+        def stamped(schema: pa.Schema) -> pa.Schema:
+            if not schema_version:
+                return schema
+            notes = dict(tt.COLUMN_NOTES.get(published_name, {}))
+            if hit_angles and obj == "tracker_hits":
+                notes.update(ha.COLUMN_NOTES)
+            return tt.table_metadata(schema, group, published_name, schema_version, notes)
 
         writer: pq.ParquetWriter | None = None
         rows = 0
@@ -728,7 +754,7 @@ def package_chunk(
                     completed_tables.append(table)
                     if writer is None:
                         tmp_file = out_dir / f".{out_file.name}.{token}.tmp"
-                        writer = pq.ParquetWriter(tmp_file, table.schema, compression=compression)
+                        writer = pq.ParquetWriter(tmp_file, stamped(table.schema), compression=compression)
                     writer.write_table(table, row_group_size=row_group_size)
                     rows += table.num_rows
                     events_seen += len(np.unique(table.column("event_id").to_numpy()))
@@ -768,6 +794,14 @@ def package_chunk(
                 if shared_hits_from_hit_ids and obj in ("tracks", "truth_tracks"):
                     # After the covariance join, which brings the all-zero ROOT nSharedHits.
                     table = compute_shared_hits(table)
+                if tracker_detector_codes and obj in ("tracker_hits", "tracker_simhits"):
+                    table = tt.recode_tracker_detector(table, obj)
+                if fill_hit_index and obj == "tracker_simhits":
+                    # after the id remap: the simhits of one released particle_id are numbered together
+                    table = tt.fill_hit_index(table)
+                if hit_angles and obj == "tracker_hits":
+                    _note_file(run_dir / ha.SURFACES_NAME)
+                    table = ha.fill_hit_angles(table, ha.read_surfaces(run_dir / ha.SURFACES_NAME))
                 table = _slice_and_offset(table, local_start, local_stop, abs_run * run_size)
                 if table.num_rows == 0:
                     continue
@@ -781,7 +815,7 @@ def package_chunk(
                 table = _convert_times(table, obj)
                 if writer is None:
                     tmp_file = out_dir / f".{out_file.name}.{token}.tmp"
-                    writer = pq.ParquetWriter(tmp_file, table.schema, compression=compression)
+                    writer = pq.ParquetWriter(tmp_file, stamped(table.schema), compression=compression)
                 # Stream run by run: peak memory is one run, not one chunk.
                 writer.write_table(table, row_group_size=row_group_size)
                 rows += table.num_rows
@@ -950,6 +984,10 @@ def main() -> None:
         # computed one is appended, which changes the schema. Allowed, but say so.
         logger.warning("shared_hits_from_hit_ids without track_covariance: n_shared_hits is appended")
     logger.info("sort_by_event_id=%s shared_hits_from_hit_ids=%s", sort_rows, shared_hits_from_hit_ids)
+    event_digits = int(config.get("event_digits", 0))
+    schema_version = config.get("schema_version") or None
+    table_fixes = {k: bool(config.get(k, False)) for k in ("tracker_detector_codes", "fill_hit_index", "hit_angles")}
+    logger.info("event_digits=%d schema_version=%s %s", event_digits, schema_version, table_fixes)
 
     release_events = config.get("release_events")
     version_dir = out_base.parent
@@ -977,6 +1015,7 @@ def main() -> None:
             strict_joins=bool(config.get("strict_joins", False)),
             truth_base_dir=Path((config.get("truth_completion") or {})["base_dir"])
             if (config.get("truth_completion") or {}).get("base_dir") else None,
+            event_digits=event_digits, schema_version=schema_version, **table_fixes,
         )
 
     if release_events:

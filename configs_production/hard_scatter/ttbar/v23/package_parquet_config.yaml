@@ -54,6 +54,11 @@ vertex_links: true             # reco/vertices track_ids, track_weights, truth_i
 drop_columns:                  # P-D3: no time measurement in the geometric digitisation
   tracker_hits: [time, var_time]   # true times: truth/tracker_simhits true_time
 shared_hits_from_hit_ids: true # n_shared_hits recomputed per event from hit_ids (ACTS leaves it 0)
+tracker_detector_codes: true   # Daniel 2026-12-06 (5a): Release 1 detector code per tracker volume (0-8)
+fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time
+hit_angles: true               # 5b: tracker_hits cluster-direction columns, from <run>/tracker_surfaces.csv
+schema_version: "colliderml-release2-v23.1"   # 5c: footer keys schema_version, table, column_notes
+event_digits: 6                # 5c: zero-padded shard names (events000000-000999)
 
 provenance:
   record: true

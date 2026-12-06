@@ -72,6 +72,10 @@ def plan(args) -> list[tuple[Path, Path]]:
                         raise ValueError(f"{name}: cannot rename, third field is not {args.parent_name_version!r}")
                     parts[2] = args.version
                     name = ".".join(parts)
+                if args.event_digits:
+                    # v23 (Daniel 2026-12-06): zero-padded event range in the link name, target unchanged
+                    w = args.event_digits
+                    name = RANGE.sub(f".events{int(m.group(1)):0{w}d}-{int(m.group(2)):0{w}d}.parquet", name)
                 links.append((new / "parquet" / obj / name, _terminal(src) if args.terminal else src))
                 wins.append((int(m.group(1)), int(m.group(2))))
                 found += 1
@@ -108,6 +112,9 @@ def main() -> int:
                    help="with --parquet: exact number of parent files per object (e.g. 1000 for PU200 v23)")
     p.add_argument("--rename-version", action="store_true",
                    help="name parquet links with the new version (third name field), target unchanged")
+    p.add_argument("--event-digits", type=int, default=0,
+                   help="zero-pad the event range of the parquet link names to this width (v23: 6); "
+                        "the parent's name is kept when 0")
     p.add_argument("--parent-name-version", default=None,
                    help="version written in the parent shard names (default: --parent)")
     p.add_argument("--protect", action="store_true",

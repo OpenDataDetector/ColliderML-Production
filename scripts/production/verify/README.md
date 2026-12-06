@@ -36,3 +36,14 @@ rule or another verifier (C1); P5 counts and input sha256 come from one explicit
 (`read_native_arm`, C2); each run's local event ids are range- and completeness-checked before the merge, run 1562
 clipped to entries 0-31 (C3); the full-release check fails on any P4, P6 or P7 failure outside the D2 fake-rate bins.
 Self-test: 185 cases pass (also `tests/unit/test_v23_verifier.py`).
+
+r10 (2026-12-06, Daniel's decisions 5a to 5c): `inventory` requires the zero-padded event range in the name of
+every produced shard (`events000000-000999`, `vlib.EVENT_DIGITS`; carried parent shards keep their name);
+`schema` requires the footer keys `schema_version` (the contract's, `contracts.SCHEMA_VERSION`) and `table` on
+produced shards; new check `tracker_columns` (detector equal to the Release 1 code of the hit's volume_id,
+`hit_index` 0..n-1 per particle in true_time order, the six cluster-direction columns of tracker_hits finite and
+not all 0), mandatory in the chunk coverage when a tracker table is among the objects; `identity` takes
+`recoded=checks.V23_RECODED_VS_V22` for the comparison of v23 native tables with v22: the `detector` column of
+tracker_hits and tracker_simhits is named, and checked on both sides (v22 codes in the reference, Release 1
+codes in the candidate), every other column must be identical. Contracts regenerated (notes, `schema_version`).
+Self-test: 208 cases pass.

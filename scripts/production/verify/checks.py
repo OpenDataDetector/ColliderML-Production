@@ -15,8 +15,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from vlib import (C_MM_PER_NS, FNAME, GROUP, INVALID_ID, Result, by_event, index_events, read, read_object, sha256, shards,
-                  window_of, object_dir)
+from vlib import (ANGLE_COLUMNS, C_MM_PER_NS, EVENT_DIGITS, FNAME, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result,
+                  TRACKER_DETECTOR_RELEASE1, TRACKER_DETECTOR_V22, by_event, index_events, read, read_object, sha256,
+                  shard_name, shards, window_of, object_dir)
 
 COV5 = ["d0", "z0", "phi", "theta", "qop"]
 
@@ -25,7 +26,9 @@ COV5 = ["d0", "z0", "phi", "theta", "qop"]
 def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object_spec=None) -> Result:
     """Exactly one canonically named shard per object per window; no dotfiles, no dangling links.
     object_spec {obj: (prefix, first, last, chunk)} overrides the defaults per object (carried parent shards
-    keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last])."""
+    keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last]).
+    A produced object (not in object_spec) must carry the zero-padded event range (vlib.EVENT_DIGITS digits,
+    events000000-000999): the unpadded name of v22 and earlier is non-canonical."""
     spec = object_spec or {}
     r = Result("inventory", thresholds={"chunk_size": chunk_size, "events": [first_event, last_event],
                                         "prefix": prefix, "object_spec": {k: (v if isinstance(v, dict) else list(v))
@@ -58,6 +61,9 @@ def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object
             m = FNAME.match(n)
             if not m or m["obj"] != obj or m["group"] != GROUP[obj] or m["prefix"] != pfx:
                 r.fail(f"{obj}: non-canonical file {n}")
+                continue
+            if obj not in spec and n != shard_name(pfx, obj, int(m["a"]), int(m["b"])):
+                r.fail(f"{obj}: non-canonical file {n} (event range not zero-padded to {EVENT_DIGITS} digits)")
                 continue
             got.setdefault((int(m["a"]), int(m["b"])), []).append(n)
         for w in windows:
@@ -108,10 +114,12 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
 
 
 # ----------------------------------------------------------------------------------------------- schema
-def schema(cand, objects, contract_dir, contract_names=None) -> Result:
+def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Result:
     """Footer of every shard equal to the frozen contract: names, order, types, nullability.
-    contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200)."""
-    r = Result("schema")
+    contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200).
+    Footer metadata of a produced object (not in `carried`): schema_version equal to the contract's and
+    table equal to <group>/<object>; carried parent shards keep their parent's footer."""
+    r = Result("schema", thresholds={"carried": sorted(carried)})
     names = contract_names or {}
     for obj in objects:
         cpath = Path(contract_dir) / f"{names.get(obj, obj)}.json"
@@ -119,7 +127,9 @@ def schema(cand, objects, contract_dir, contract_names=None) -> Result:
             r.skipped += 1
             r.details.append(f"{obj}: no contract")
             continue
-        contract = json.loads(cpath.read_text())["fields"]
+        cdoc = json.loads(cpath.read_text())
+        contract = cdoc["fields"]
+        r.thresholds.setdefault("schema_version", {})[obj] = None if obj in carried else cdoc.get("schema_version")
         for f in shards(cand, obj):
             r.expected += 1
             r.examined += 1
@@ -131,6 +141,15 @@ def schema(cand, objects, contract_dir, contract_names=None) -> Result:
                 diff = [f"missing {x}" for x in wn if x not in gn] + [f"extra {x}" for x in gn if x not in wn]
                 diff += [f"{g} != {w}" for g, w in zip(got, want) if g[0] == w[0] and g != w]
                 r.fail(f"{obj}: {f.name}: {diff[:5] or 'field order differs'}")
+                continue
+            if obj in carried:
+                continue
+            meta = {k.decode(): v.decode() for k, v in (s.metadata or {}).items()}
+            want_meta = {"schema_version": cdoc.get("schema_version"), "table": f"{GROUP[obj]}/{obj}"}
+            if want_meta["schema_version"] is None:
+                r.fail(f"{obj}: contract {cpath.name} has no schema_version")
+            elif any(meta.get(k) != v for k, v in want_meta.items()):
+                r.fail(f"{obj}: {f.name}: footer metadata {({k: meta.get(k) for k in want_meta})} != {want_meta}")
     return r
 
 
@@ -507,10 +526,36 @@ def _same(x, y) -> bool:
     return type(x) is type(y) and x == y
 
 
-def identity(ref_dir, cand_dir, objects, n_events=None) -> Result:
+# Columns v23 writes differently from v22 on purpose, named one by one (Daniel 2026-12-06, decision 5a): the
+# native `detector` of the two tracker tables. Such a column is not skipped: the candidate must hold the Release 1
+# code of each hit's volume_id and the reference the v22 code of the same volume (volume_id itself is compared
+# like every other column). Every column not named here must be identical.
+V23_RECODED_VS_V22 = {"tracker_hits": ("detector",), "tracker_simhits": ("detector",)}
+
+
+def _recoded_detector_ok(ref_row: dict, cand_row: dict) -> bool:
+    try:
+        return (cand_row["detector"] == [TRACKER_DETECTOR_RELEASE1[v] for v in cand_row["volume_id"]]
+                and ref_row["detector"] == [TRACKER_DETECTOR_V22[v] for v in ref_row["volume_id"]])
+    except (KeyError, TypeError):
+        return False
+
+
+_RECODE_RULES = {"detector": _recoded_detector_ok}
+
+
+def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None) -> Result:
     """Native tables of two run dirs identical per event: every reference column present, same events,
-    values and null masks equal. Unit = (object, event)."""
-    r = Result("identity")
+    values and null masks equal. Unit = (object, event).
+    recoded {object: (column, ...)} names the columns expected to differ by a known rule (V23_RECODED_VS_V22 for
+    v23 against v22); they are checked against that rule on both sides. A named column without a rule is an
+    error; there is no way to skip a column."""
+    recoded = {o: tuple(c) for o, c in (recoded or {}).items()}
+    r = Result("identity", thresholds={"recoded": {o: list(c) for o, c in recoded.items()}})
+    for o, cols in recoded.items():
+        for c in cols:
+            if c not in _RECODE_RULES:
+                raise ValueError(f"identity: no recode rule for column {o}.{c}")
     for obj in objects:
         a = read_object(ref_dir, obj)
         b = read_object(cand_dir, obj)
@@ -531,9 +576,100 @@ def identity(ref_dir, cand_dir, objects, n_events=None) -> Result:
                 continue
             r.examined += 1
             for c in a.column_names:
-                if c in b.column_names and not _same(a.column(c)[ia[e]].as_py(), b.column(c)[ib[e]].as_py()):
+                if c not in b.column_names:
+                    continue
+                if c in recoded.get(obj, ()):
+                    need = ("detector", "volume_id")
+                    if not _RECODE_RULES[c]({k: a.column(k)[ia[e]].as_py() for k in need},
+                                            {k: b.column(k)[ib[e]].as_py() for k in need}):
+                        r.fail(f"{obj} event {e}: column {c} is not the expected recoding")
+                        break
+                elif not _same(a.column(c)[ia[e]].as_py(), b.column(c)[ib[e]].as_py()):
                     r.fail(f"{obj} event {e}: column {c} differs")
                     break
+    return r
+
+
+# ----------------------------------------------------------------------------------------------- 5a, 5b
+def _flat(t, col):
+    arr = t.column(col).combine_chunks()
+    return arr.offsets.to_numpy(), arr.flatten()
+
+
+def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result:
+    """v23 tracker-table columns (Daniel 2026-12-06, 5a and 5b). Unit = (object, event).
+      * tracker_hits, tracker_simhits: detector = Release 1 code of the hit's volume_id (0-8; no 255, no other
+        volume);
+      * tracker_simhits: hit_index is 0..n-1 over the simhits of one particle_id of the event, in non-decreasing
+        true_time; 65535 exactly for the simhits without particle_id;
+      * tracker_hits: the six cluster-direction columns are finite, local_eta > 0, local_phi in [0, pi/2],
+        |eta_angle| and |phi_angle| <= pi, and in an event with hits none of the six columns is 0 for every hit."""
+    r = Result("tracker_columns", thresholds={"detector": {str(k): v for k, v in TRACKER_DETECTOR_RELEASE1.items()},
+                                              "hit_index_unset": HIT_INDEX_UNSET})
+    lut = np.full(256, 255, dtype=np.int64)
+    for v, c in TRACKER_DETECTOR_RELEASE1.items():
+        lut[v] = c
+    for obj in objects:
+        cols = ["event_id", "detector", "volume_id"] + \
+            (["hit_index", "particle_id", "true_time"] if obj == "tracker_simhits" else list(ANGLE_COLUMNS))
+        for f in shards(cand, obj):
+            t = read(f, cols)
+            ev = t.column("event_id").to_numpy().astype(np.int64)
+            off, det = _flat(t, "detector")
+            _, vol = _flat(t, "volume_id")
+            det, vol = det.to_numpy(zero_copy_only=False).astype(np.int64), vol.to_numpy(zero_copy_only=False)
+            row = np.repeat(np.arange(len(ev)), np.diff(off))
+            bad = np.zeros(len(ev), dtype=bool)
+            why = {}
+
+            def flag(mask, text):
+                if mask.any():
+                    rows = np.unique(row[mask]) if mask.shape == row.shape else np.flatnonzero(mask)
+                    bad[rows] = True
+                    for i in rows[:3]:
+                        why.setdefault(int(i), text)
+
+            flag((lut[vol] != det) | (det == 255), "detector is not the Release 1 code of volume_id")
+            if obj == "tracker_simhits":
+                _, hi = _flat(t, "hit_index")
+                _, pid = _flat(t, "particle_id")
+                _, tt = _flat(t, "true_time")
+                hi = hi.to_numpy(zero_copy_only=False).astype(np.int64)
+                nopid = np.asarray(pid.is_null())
+                pidv = pid.fill_null(0).to_numpy(zero_copy_only=False)
+                ttv = tt.fill_null(float("nan")).to_numpy(zero_copy_only=False)
+                flag(nopid != (hi == HIT_INDEX_UNSET), "hit_index 65535 does not coincide with a missing particle_id")
+                o = np.lexsort((hi, pidv, row))
+                o = o[~nopid[o]]
+                if len(o):
+                    first = np.ones(len(o), dtype=bool)
+                    first[1:] = (row[o][1:] != row[o][:-1]) | (pidv[o][1:] != pidv[o][:-1])
+                    m = np.zeros(len(row), dtype=bool)
+                    m[o[first]] = hi[o][first] != 0
+                    flag(m, "hit_index of a particle does not start at 0")
+                    m = np.zeros(len(row), dtype=bool)
+                    m[o[1:]] = ~first[1:] & (np.diff(hi[o]) != 1)
+                    flag(m, "hit_index of a particle is not 0..n-1")
+                    m = np.zeros(len(row), dtype=bool)
+                    with np.errstate(invalid="ignore"):
+                        m[o[1:]] = ~first[1:] & ~(np.diff(ttv[o]) >= 0)
+                    flag(m, "hit_index of a particle is not ordered in true_time")
+            else:
+                ang = {c: _flat(t, c)[1].to_numpy(zero_copy_only=False) for c in ANGLE_COLUMNS}
+                for c, a in ang.items():
+                    flag(~np.isfinite(a), f"{c} not finite")
+                    allzero = np.ones(len(ev), dtype=bool)
+                    np.logical_and.at(allzero, row, a == 0)
+                    flag(allzero & (np.diff(off) > 0), f"{c} is 0 for every hit of the event")
+                with np.errstate(invalid="ignore"):
+                    flag(~(ang["local_eta"] > 0), "local_eta <= 0")
+                    flag(~((ang["local_phi"] >= 0) & (ang["local_phi"] <= np.float32(np.pi / 2))), "local_phi outside [0, pi/2]")
+                    for c in ("eta_angle", "phi_angle"):
+                        flag(~(np.abs(ang[c]) <= np.float32(np.pi)), f"|{c}| > pi")
+            r.expected += len(ev)
+            r.examined += len(ev)
+            for i in np.flatnonzero(bad):
+                r.fail(f"{obj} event {int(ev[i])}: {why.get(int(i), 'tracker column rule violated')}")
     return r
 
 
