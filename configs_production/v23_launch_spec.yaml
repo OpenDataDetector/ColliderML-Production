@@ -28,7 +28,10 @@ retry_allowance: 0.15
 rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTION_PLAN_v3 section 6): wave wall / units per wave;
                                # PU200 tracking at sigmaScattering 5 = the measured ctl rate (r4)
   full_pileup: {digitization: 0.0248, pandora_reco: 0.0350, reco_tables: 0.0118, package_parquet: 0.0100, verify: 0.0300}
-  hard_scatter: {digitization: 0.0312, pandora_reco: 0.0154, reco_tables: 0.0152, package_parquet: 0.0046, verify: 0.0150}
+  # PU0 (1,000 runs, 1,280 chunks): measured on the merged code, 40 runs, 2026-12-06 (testbed/v23_plan/r10/extension/PLAN.md):
+  # tracking 16 runs per node 1,403 s; Pandora 8 runs per node 481 s; reco tables with the truth tables 16 runs per node
+  # 740 s; packaging 21 chunks per node 263 s; verification 13 chunks per node 528 s
+  hard_scatter: {digitization: 0.0244, pandora_reco: 0.0167, reco_tables: 0.0128, package_parquet: 0.0035, verify: 0.0113}
 required_image_ids:            # freeze refuses an image tag that resolves to another id
   localhost/colliderml/sw:pr-8-vtxlinks-20261121b: e2df4e398a0106266d2a18226208f237d25f3d4211dc8ff25b7f07663b0ecd97
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c

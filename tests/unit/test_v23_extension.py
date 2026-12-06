@@ -312,7 +312,7 @@ def test_extension_self_test_cases_pass(tmp_path, ext):
     res = []
     ext.se.run_cases(tmp_path, lambda case, check, expect, got, good: res.append((case, good, got)))
     bad = [(c, str(g)[:600]) for c, good, g in res if not good]
-    assert len(res) >= 30 and not bad, bad
+    assert len(res) >= 33 and not bad, bad
 
 
 def test_false_alarm_rate_of_the_pass_rule_on_permuted_blocks(ext):

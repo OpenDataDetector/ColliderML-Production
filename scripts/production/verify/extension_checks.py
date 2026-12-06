@@ -46,7 +46,10 @@ NPT = len(tm.PT) - 1
 NETA = len(tm.ETA) - 1
 MIN_DEN = 200.0                 # a test is populated when its smallest denominator sum in the reference reaches this
 POWER_Z = 1.6448536269514722    # one-sided 95%: the detectable difference quoted is (z_crit + POWER_Z) x sigma
-P_RATIO_CLIP = 3.0              # p_reco / p_true of a matched track enters the momentum-scale mean clipped to [0, 3]
+# momentum of a matched track: p_reco / p_true inside this window enters the momentum-scale mean; a track outside it
+# (or with a non-finite ratio) is counted in the momentum tail share instead, so a few badly measured tracks cannot
+# move the scale (rehearsal: with a mean clipped at 3 one bin of one block reached z 4.4)
+P_WINDOW = (0.8, 1.2)
 # agreement of the parameters of a particle found by both v23 and Release 1 (fixed tolerances; the measured shares on
 # the reference block are in the reference report)
 AGREE = {"qop": 0.05,           # |qop_v23 / qop_r1 - 1|
@@ -73,7 +76,7 @@ OBJECTS = tuple(COLUMNS)
 R1_COLUMNS = {"tracks": ["event_id", "hit_ids", "qop", "theta", "phi", "d0", "z0"],
               "tracker_hits": ["event_id", "particle_id"]}
 R1_GROUP = {"tracks": "reco", "tracker_hits": "reco"}
-BIN_ARRAYS = ("num", "den", "fake", "dup", "ntrk", "psum", "pn",
+BIN_ARRAYS = ("num", "den", "fake", "dup", "ntrk", "psum", "pcore", "pn", "ptail",
               "r1_den", "r1_v23num", "r1_num", "r1_both", "r1_fake", "r1_dup", "r1_ntrk", "r1_v23fake", "r1_v23dup",
               "r1_v23ntrk")
 ROW_ARRAYS = ("pair_n",) + tuple(f"agree_{k}" for k in AGREE)
@@ -173,8 +176,10 @@ def event_tracking(p, sim_pids, hit_particles, tracks, r1=None):
     num, den, fake, dup, ntrk, ratios = tm.event_counts(p, sim_pids, hit_particles, tracks)
     out.update(num=num, den=den, fake=fake, dup=dup, ntrk=ntrk)
     for b, vals in ratios.items():
-        v = np.clip(np.asarray(vals, dtype=np.float64), 0.0, P_RATIO_CLIP)
-        out["psum"][b] = np.nan_to_num(v, nan=P_RATIO_CLIP).sum(); out["pn"][b] = len(v)
+        v = np.asarray(vals, dtype=np.float64)
+        core = (v >= P_WINDOW[0]) & (v <= P_WINDOW[1])          # NaN compares false: counted in the tail
+        out["psum"][b] = v[core].sum(); out["pcore"][b] = core.sum()
+        out["pn"][b] = len(v); out["ptail"][b] = len(v) - core.sum()
     if r1 is None:
         return out
     pid = np.array(p["particle_id"], dtype=np.uint64)
@@ -391,7 +396,7 @@ def test_list() -> list[dict]:
         add(f"efficiency {lab}", "population", (1, f"num_{s}", f"den_{s}"))
         add(f"fake rate {lab}", "population", (1, f"fake_{s}", f"ntrk_{s}"))
         add(f"duplicate rate {lab}", "population", (1, f"dup_{s}", f"ntrk_{s}"))
-        add(f"momentum scale {lab}", "population", (1, f"psum_{s}", f"pn_{s}"))
+        add(f"momentum scale {lab}", "population", (1, f"psum_{s}", f"pcore_{s}"))
         add(f"v23 - Release 1 efficiency {lab}", "release1", (1, f"r1_v23num_{s}", f"r1_den_{s}"), (-1, f"r1_num_{s}", f"r1_den_{s}"))
         add(f"v23 - Release 1 fake rate {lab}", "release1", (1, f"r1_v23fake_{s}", f"r1_v23ntrk_{s}"), (-1, f"r1_fake_{s}", f"r1_ntrk_{s}"))
         add(f"v23 - Release 1 duplicate rate {lab}", "release1", (1, f"r1_v23dup_{s}", f"r1_v23ntrk_{s}"), (-1, f"r1_dup_{s}", f"r1_ntrk_{s}"))
@@ -408,12 +413,13 @@ def test_list() -> list[dict]:
                                                 for r_ in range(NPT)]
     for lab, bins in groups:
         add(f"efficiency {lab}", "population", (1, cols("num", bins), cols("den", bins)))
+        add(f"momentum outside {P_WINDOW[0]}-{P_WINDOW[1]} of truth, {lab}", "population", (1, cols("ptail", bins), cols("pn", bins)))
         add(f"v23 - Release 1 efficiency {lab}", "release1", (1, cols("r1_v23num", bins), cols("r1_den", bins)),
             (-1, cols("r1_num", bins), cols("r1_den", bins)))
     allb = groups[0][1]
     add("fake rate all bins", "population", (1, cols("fake", allb), cols("ntrk", allb)))
     add("duplicate rate all bins", "population", (1, cols("dup", allb), cols("ntrk", allb)))
-    add("momentum scale all bins", "population", (1, cols("psum", allb), cols("pn", allb)))
+    add("momentum scale all bins", "population", (1, cols("psum", allb), cols("pcore", allb)))
     add("Release 1 particles also found by v23 all bins", "release1", (1, cols("r1_both", allb), cols("r1_num", allb)))
     add("v23 - Release 1 fake rate all bins", "release1", (1, cols("r1_v23fake", allb), cols("r1_v23ntrk", allb)),
         (-1, cols("r1_fake", allb), cols("r1_ntrk", allb)))

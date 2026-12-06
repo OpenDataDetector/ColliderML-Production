@@ -235,8 +235,15 @@ def run_cases(work: Path, record):
     v, V, dmin = ec.ratio_stat(S2, [(1, ["a_00", "a_01"], ["d_00", "d_01"])])
     record("ext_pooled_columns_are_summed", "ratio_stat", "6/10", [v, dmin], abs(v - 0.6) < 1e-12 and dmin == 10)
     names = [t["name"] for t in ec.test_list()]
-    record("ext_test_list_is_fixed_and_unique", "test_list", "272 distinct tests", len(names),
-           len(names) == len(set(names)) == 272)
+    record("ext_test_list_is_fixed_and_unique", "test_list", "280 distinct tests", len(names),
+           len(names) == len(set(names)) == 280)
+    # momentum: a ratio inside the window enters the scale, one outside (or not finite) the tail share
+    p1 = {"particle_id": [0], "px": [3.0], "py": [0.0], "pz": [0.0], "charge": [1.0], "primary": [True]}
+    for qop, want in ((1 / 3.0, (3.0 / 3.0, 1, 0)), (1 / 9.0, (0.0, 0, 1)), (float("nan"), (0.0, 0, 1))):
+        o = ec.event_tracking(p1, [0] * 8, [[0]] * 8, {"hit_ids": [list(range(8))], "hit_outlier": [[False] * 8], "qop": [qop],
+                                                         "theta": [math.pi / 2], "phi": [0.0], "d0": [0.0], "z0": [0.0]})
+        got = (round(float(o["psum"].sum()), 9), int(o["pcore"].sum()), int(o["ptail"].sum()))
+        record(f"ext_momentum_window_qop_{qop:.3f}", "event_tracking", str(want), got, got == want and int(o["pn"].sum()) == 1)
     # an event without a Release 1 tracks row: a problem unless the frozen settings declare it
     d = work / "data_r1_gap"
     build(d, d / "r1")
