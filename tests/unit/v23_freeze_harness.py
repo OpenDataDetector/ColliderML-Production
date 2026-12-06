@@ -62,8 +62,13 @@ class Campaign:
             cfg = dict(base, stage=s)
             if s == "digitization":
                 cfg["job_config"] = {"n_runs": n_runs}
+            if s == "reco_tables":
+                cfg["truth_tables"] = {"particles_full": True}      # truth/particles produced (PU0 extension)
             if s == "package_parquet":
-                cfg.update(run_size=run_size, chunk_size=run_size, release_events=release_events, objects=["tracks"])
+                # the tables the extension blocks read (generator_particles stays a parent link here)
+                cfg.update(run_size=run_size, chunk_size=run_size, release_events=release_events,
+                           objects=["particles_full", "generator_particles", "tracker_simhits", "tracker_hits", "tracks",
+                                    "vertices", "calo_cells", "calo_clusters", "pfos"])
             (self.repo / "configs" / f"{s}.yaml").write_text(yaml.safe_dump(cfg))
         self.spec = {
             "decision": "test", "approved_ref": "origin/release/v23", "approved_remote": "https://example.invalid/r",
@@ -78,6 +83,14 @@ class Campaign:
                 "parent_sources": {"edm4hep.root": str(self.v1 / "runs" / "{run}" / "edm4hep.root"),
                                    "generator_particles": str(self.v22 / "runs" / "{run}" / "generator_particles")},
                 "carried": [], "verify": {"particles_contract": "particles_pu0"}}}}
+        # decision 6: released runs outside tracking_reference_runs need an acceptance rule. The reference block is
+        # the paired runs; the first block is the next one (or the one before, for a range at the end)
+        n_rel = -(-release_events // run_size)
+        b = reference_runs[1] - reference_runs[0] + 1
+        if b < n_rel and reference_runs[0] % b == 0:
+            k = reference_runs[0] // b
+            self.spec["extension_acceptance"] = {CAMP: {"block_runs": b, "reference_block": k, "family_alpha": 0.01,
+                                                         "first_block": k + 1 if (k + 1) * b < n_rel else k - 1}}
         self.spec_path = self.repo / "spec.yaml"
         self.decision = self.outside / "decision.md"
         self.decision.write_text("approved")

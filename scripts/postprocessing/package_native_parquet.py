@@ -666,6 +666,13 @@ def package_chunk(
             raise RuntimeError("particles_completed needs remap_particle_ids (the native-particle map)")
         # first, so that the vertex links of this chunk use the completed truth
         objects = ["particles_completed"] + [o for o in objects if o != "particles_completed"]
+    if "particles_full" in objects:
+        # v23 PU0 (Daniel 2026-12-06): truth/particles is produced per run (reco_tables truth_tables), not carried.
+        # Packaged first, so that the vertex links of this chunk read the truth rows packaged here and never a
+        # shard on disk (an earlier generation, or none).
+        if "particles_completed" in objects:
+            raise RuntimeError("particles_full and particles_completed both publish truth/particles")
+        objects = ["particles_full"] + [o for o in objects if o != "particles_full"]
     # Attempt isolation (v23, Codex round 5 finding 6): shards are written under hidden temporary names
     # (.<final name>.<token>.tmp, same directory) and renamed into place only after every object of the chunk
     # is complete and the manifest is written. A killed or failed attempt never truncates or replaces a final
@@ -814,6 +821,8 @@ def package_chunk(
                 if drop:
                     table = table.drop(drop)
                 table = _convert_times(table, obj)
+                if obj == "particles_full":
+                    completed_tables.append(table.select(RELEASED_COLS))   # the released truth of this chunk
                 if writer is None:
                     tmp_file = out_dir / f".{out_file.name}.{token}.tmp"
                     writer = pq.ParquetWriter(tmp_file, stamped(table.schema), compression=compression)
