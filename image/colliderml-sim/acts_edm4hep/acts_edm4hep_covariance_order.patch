@@ -1,0 +1,111 @@
+--- a/Plugins/EDM4hep/src/EDM4hepUtil.cpp
++++ b/Plugins/EDM4hep/src/EDM4hepUtil.cpp
+@@ -17,7 +17,9 @@
+ #include "ActsPodioEdm/TrackerHitLocalCollection.h"
+ #include "ActsPodioEdm/TrackerHitLocalSimTrackerHitLinkCollection.h"
+ 
++#include <array>
+ #include <numbers>
++#include <utility>
+ 
+ #include <edm4hep/EDM4hepVersion.h>
+ #include <edm4hep/MCParticle.h>
+@@ -103,20 +105,42 @@
+   return J;
+ }
+ 
++namespace {
++// The covariance in `Parameters` follows the order of `Parameters::values`,
++// i.e. (d0, z0, phi, tanLambda, omega, time): convertTrackParametersToEdm4hep
++// applies J = jacobianToEdm4hep to the bound covariance, which only changes
++// row/column 3 (theta -> tanLambda) and 4 (q/p -> omega) and keeps the bound
++// order. EDM4hep (edm4hep::TrackParams, and the covMatrix doc string since
++// EDM4hep 0.10, following LCIO) stores the packed lower triangle in the order
++// (d0, phi, omega, z0, tanLambda, time). The packed index of element (a, b),
++// a >= b, in that order is a * (a + 1) / 2 + b (edm4hep::utils::to_lower_tri).
++// Packing in the values order put 16 of the 21 elements in the wrong slot, so
++// that e.g. getCovMatrix(omega, omega) returned var(phi).
++// kToEdm4hepIndex[i] is the EDM4hep index of values index i.
++constexpr std::array<std::size_t, 6> kToEdm4hepIndex = {0, 3, 1, 4, 2, 5};
++
++std::size_t edm4hepPackedIndex(std::size_t i, std::size_t j) {
++  std::size_t a = kToEdm4hepIndex[i];
++  std::size_t b = kToEdm4hepIndex[j];
++  if (a < b) {
++    std::swap(a, b);
++  }
++  return a * (a + 1) / 2 + b;
++}
++}  // namespace
++
+ void packCovariance(const SquareMatrix<6>& from, float* to) {
+-  for (int i = 0; i < from.rows(); i++) {
+-    for (int j = 0; j <= i; j++) {
+-      std::size_t k = (i + 1) * i / 2 + j;
+-      to[k] = static_cast<float>(from(i, j));
++  for (std::size_t i = 0; i < 6; i++) {
++    for (std::size_t j = 0; j <= i; j++) {
++      to[edm4hepPackedIndex(i, j)] = static_cast<float>(from(i, j));
+     }
+   }
+ }
+ 
+ void unpackCovariance(const float* from, SquareMatrix<6>& to) {
+-  auto k = [](std::size_t i, std::size_t j) { return (i + 1) * i / 2 + j; };
+-  for (int i = 0; i < to.rows(); i++) {
+-    for (int j = 0; j < to.cols(); j++) {
+-      to(i, j) = from[j <= i ? k(i, j) : k(j, i)];
++  for (std::size_t i = 0; i < 6; i++) {
++    for (std::size_t j = 0; j < 6; j++) {
++      to(i, j) = from[edm4hepPackedIndex(i, j)];
+     }
+   }
+ }
+--- a/Tests/UnitTests/Plugins/EDM4hep/ConvertTrackEDM4hepTest.cpp
++++ b/Tests/UnitTests/Plugins/EDM4hep/ConvertTrackEDM4hepTest.cpp
+@@ -29,7 +29,9 @@
+ #include <numbers>
+ #include <random>
+ 
++#include <edm4hep/Constants.h>
+ #include <edm4hep/TrackCollection.h>
++#include <edm4hep/TrackState.h>
+ 
+ using namespace Acts;
+ using namespace Acts::UnitLiterals;
+@@ -262,6 +264,35 @@
+   CHECK_CLOSE_ABS(m, m2, 1e-9);
+ }
+ 
++BOOST_AUTO_TEST_CASE(CovariancePackingConvention) {
++  // A pack/unpack round trip cannot see a wrong order. Check every element
++  // against EDM4hep's own accessor instead. The matrix is in the order of
++  // Parameters::values: (d0, z0, phi, tanLambda, omega, time).
++  using TP = edm4hep::TrackParams;
++  const std::array<TP, 6> param = {TP::d0,        TP::z0,    TP::phi,
++                                   TP::tanLambda, TP::omega, TP::time};
++  BoundMatrix m;
++  for (int i = 0; i < 6; i++) {
++    for (int j = 0; j < 6; j++) {
++      m(i, j) = 10 * (std::max(i, j) + 1) + std::min(i, j) + 1;
++    }
++  }
++
++  edm4hep::TrackState trackState;
++  EDM4hepUtil::detail::packCovariance(m, trackState.covMatrix.data());
++
++  for (std::size_t i = 0; i < 6; i++) {
++    for (std::size_t j = 0; j < 6; j++) {
++      BOOST_CHECK_EQUAL(trackState.covMatrix.getValue(param[i], param[j]),
++                        static_cast<float>(m(i, j)));
++    }
++  }
++  BOOST_CHECK_EQUAL(trackState.covMatrix.getValue(TP::omega, TP::omega),
++                    static_cast<float>(m(eBoundQOverP, eBoundQOverP)));
++  BOOST_CHECK_EQUAL(trackState.covMatrix.getValue(TP::phi, TP::omega),
++                    static_cast<float>(m(eBoundPhi, eBoundQOverP)));
++}
++
+ BOOST_AUTO_TEST_CASE(RoundTripTests) {
+   auto trackContainer = std::make_shared<VectorTrackContainer>();
+   auto trackStateContainer = std::make_shared<VectorMultiTrajectory>();

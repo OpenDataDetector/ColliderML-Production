@@ -1,14 +1,25 @@
 # ColliderML simulation and tracking image: the Open Data Detector software image (pinned by digest) plus the
-# vertex-track link writer (image/vertex_track_links). Build with ./build.sh, which checks both input files.
+# vertex-track link writer (image/vertex_track_links) and the ACTS EDM4hep plugin library rebuilt with
+# acts_edm4hep/acts_edm4hep_covariance_order.patch (track covariance written in the EDM4hep parameter order).
+# Build with ./build.sh, which checks every input file.
 ARG BASE_IMAGE_NAME=ghcr.io/opendatadetector/sw
 ARG BASE_IMAGE_DIGEST=sha256:31dc28312308e87d7406c1b494b1eed46e6ae743c3dc9f9bb239e45e9bc5f08c
+
+# Builder: recompile libActsPluginEDM4hep.so with the base image's own compiler, spack tree and build commands.
+FROM ${BASE_IMAGE_NAME}@${BASE_IMAGE_DIGEST} AS acts-edm4hep
+COPY acts_edm4hep/ /build/
+RUN bash /build/build_plugin.sh /build/acts-5c4c1b583ed6e7bf6f7e734a2001fde673ae8b48.tar.gz \
+      /build/compiler-wrapper-1.1.0.tar.gz /out /build/acts_edm4hep_covariance_order.patch
+
 FROM ${BASE_IMAGE_NAME}@${BASE_IMAGE_DIGEST}
 # The last step ends with ldconfig: the base image's /etc/ld.so.cache predates its onnxruntime install in
 # /usr/local/lib. The pilot image (podman-hpc build, which refreshes the cache in every RUN step) held the refreshed
 # cache; this line gives the same file with any engine.
+COPY --from=acts-edm4hep /out/libActsPluginEDM4hep.so /spack/opt/spack/linux-x86_64/acts-44.99.99-colliderml-arrow-lnywcfu62aua4tljvjsnhvlqfdard7od/lib/libActsPluginEDM4hep.so
 COPY lib/colliderml_vertex_links.cpython-313-x86_64-linux-gnu.so /spack/opt/spack/linux-x86_64/acts-44.99.99-colliderml-arrow-lnywcfu62aua4tljvjsnhvlqfdard7od/python/
 COPY VertexTrackLinkWriter.cpp /opt/colliderml/src/VertexTrackLinkWriter.cpp
-RUN mkdir -p /opt/colliderml && printf "base ghcr.io/opendatadetector/sw:pr-8 b88e6cd86940\nsource_sha256 da54e9c11d808c75683b3bcf8aa48ff7cbe7cbcac6899ce2505db613c992a8e0\nlib_sha256 950110ac204e4179d79fb98b0c806cacea27c3568a8403e78dfa83c5e5ac5ab3\n" > /opt/colliderml/IMAGE_INFO && ldconfig
+COPY acts_edm4hep/acts_edm4hep_covariance_order.patch /opt/colliderml/src/acts_edm4hep_covariance_order.patch
+RUN mkdir -p /opt/colliderml && printf "base ghcr.io/opendatadetector/sw:pr-8 b88e6cd86940\nsource_sha256 da54e9c11d808c75683b3bcf8aa48ff7cbe7cbcac6899ce2505db613c992a8e0\nlib_sha256 950110ac204e4179d79fb98b0c806cacea27c3568a8403e78dfa83c5e5ac5ab3\nacts_edm4hep_patch_sha256 6b20fba139b96c65f6456dda9d502e0da1d58b897ccb077d2e9dbb1130d711c2\nacts_plugin_edm4hep_sha256 4955986d6b53c4e5a48d76469ab1d42da59eb0a1af9b7e15859a0b40cb9bc3e8\n" > /opt/colliderml/IMAGE_INFO && ldconfig
 
 ARG BASE_IMAGE_NAME
 ARG BASE_IMAGE_DIGEST
@@ -16,7 +27,7 @@ ARG SIM_VERSION=dev
 ARG CREATED=unknown
 ARG REVISION=unknown
 LABEL org.opencontainers.image.title="ColliderML simulation and tracking" \
-      org.opencontainers.image.description="Open Data Detector software image with the ACTS vertex-track link writer" \
+      org.opencontainers.image.description="Open Data Detector software image with the ACTS vertex-track link writer and the EDM4hep track covariance order fix" \
       org.opencontainers.image.version="${SIM_VERSION}" \
       org.opencontainers.image.created="${CREATED}" \
       org.opencontainers.image.source="https://github.com/OpenDataDetector/ColliderML-Production" \
