@@ -399,6 +399,26 @@ def test_list() -> list[dict]:
     for r_ in range(NPT):
         for k in AGREE:
             add(f"found by both, {k} agrees, pT[{tm.PT[r_]},{tm.PT[r_ + 1]})", "release1", (1, f"agree_{k}_{r_}", f"pair_n_{r_}"))
+
+    # pooled over bins (a column list is summed): all bins, and each pT range over the three |eta| ranges. A change
+    # spread over several bins is found here before it is significant in any one bin.
+    def cols(arr, bins):
+        return [f"{arr}_{b:02d}" for b in bins]
+    groups = [("all bins", list(range(NB)))] + [(f"pT[{tm.PT[r_]},{tm.PT[r_ + 1]}) all |eta|", list(range(r_ * NETA, (r_ + 1) * NETA)))
+                                                for r_ in range(NPT)]
+    for lab, bins in groups:
+        add(f"efficiency {lab}", "population", (1, cols("num", bins), cols("den", bins)))
+        add(f"v23 - Release 1 efficiency {lab}", "release1", (1, cols("r1_v23num", bins), cols("r1_den", bins)),
+            (-1, cols("r1_num", bins), cols("r1_den", bins)))
+    allb = groups[0][1]
+    add("fake rate all bins", "population", (1, cols("fake", allb), cols("ntrk", allb)))
+    add("duplicate rate all bins", "population", (1, cols("dup", allb), cols("ntrk", allb)))
+    add("momentum scale all bins", "population", (1, cols("psum", allb), cols("pn", allb)))
+    add("Release 1 particles also found by v23 all bins", "release1", (1, cols("r1_both", allb), cols("r1_num", allb)))
+    add("v23 - Release 1 fake rate all bins", "release1", (1, cols("r1_v23fake", allb), cols("r1_v23ntrk", allb)),
+        (-1, cols("r1_fake", allb), cols("r1_ntrk", allb)))
+    add("v23 - Release 1 duplicate rate all bins", "release1", (1, cols("r1_v23dup", allb), cols("r1_v23ntrk", allb)),
+        (-1, cols("r1_dup", allb), cols("r1_ntrk", allb)))
     return T
 
 
@@ -410,12 +430,16 @@ def z_crit(family_alpha: float, n_blocks: int, n_tests: int) -> float:
 
 def ratio_stat(S: dict, terms):
     """(value, variance, smallest denominator sum) of sum_k c_k * sum_i N_ki / sum_i D_ki; None when a denominator
-    sum is not positive. Variance: linearised estimator, events as the independent units."""
+    sum is not positive. Variance: linearised estimator, events as the independent units. A numerator or denominator
+    may be one summary column or a list of columns, which are added per event."""
     n = len(next(iter(S.values())))
     val, infl, dens = 0.0, np.zeros(n), []
+
+    def col(c):
+        return S[c] if isinstance(c, str) else np.sum([S[x] for x in c], axis=0)
     for c, num, den in terms:
-        N = S[num]
-        D = S[den] if den else np.ones(n)
+        N = col(num)
+        D = col(den) if den else np.ones(n)
         sd = float(D.sum())
         dens.append(sd)
         if not sd > 0:
@@ -598,7 +622,7 @@ def _one_piece(args):
     if rl and e < int(rl["events"]):
         r1 = {}
         for obj in R1_COLUMNS:
-            f = Path(rl["dir"]) / R1_GROUP[obj] / obj / release1_name(rl["prefix"], obj, s, e)
+            f = Path(rl["dir"]) / R1_GROUP[obj] / obj / release1_name(rl["prefix"], obj, s, s + cfg["chunk_size"] - 1)
             r1[obj], r1h[str(f)] = read_hashed(f, R1_COLUMNS[obj])
     elif rl and lo < int(rl["events"]):
         raise ValueError(f"chunk {s}-{e} straddles the end of the Release 1 tables ({rl['events']} events)")

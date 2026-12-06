@@ -2181,7 +2181,7 @@ def ext_release1_files(ea: dict, chunk_size: int, release_events: int, chunks=No
     out = []
     n = (min(int(rl["events"]), release_events) + chunk_size - 1) // chunk_size
     for i in (range(n) if chunks is None else [c for c in chunks if c < n]):
-        a, b = i * chunk_size, min(release_events, (i + 1) * chunk_size) - 1
+        a, b = i * chunk_size, (i + 1) * chunk_size - 1      # Release 1 names carry the full chunk window
         out += [str(Path(rl["dir"]) / "reco" / o / f"{rl['prefix']}.reco.{o}.events{a}-{b}.parquet") for o in EXT_R1_OBJECTS]
     return out
 

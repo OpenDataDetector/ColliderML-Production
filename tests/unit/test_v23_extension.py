@@ -81,6 +81,8 @@ def test_launch_spec_names_the_extension_and_no_pu0_parent_tables():
     assert len(r1) == 2000 and r1[0].endswith("reco/tracks/hard_scatter.ttbar.v1.reco.tracks.events0-999.parquet")
     assert r1[-1].endswith("reco/tracker_hits/hard_scatter.ttbar.v1.reco.tracker_hits.events999000-999999.parquet")
     assert vc.ext_release1_files(got, 1000, 1280000, vc.ext_chunks(cr, got, 124)) == []
+    # a short last chunk of a release still reads the Release 1 shard named after the full window
+    assert vc.ext_release1_files(got, 1000, 51200, [51])[0].endswith("events51000-51999.parquet")
 
 
 def test_truth_sources_are_exclusive():
@@ -310,7 +312,7 @@ def test_extension_self_test_cases_pass(tmp_path, ext):
     res = []
     ext.se.run_cases(tmp_path, lambda case, check, expect, got, good: res.append((case, good, got)))
     bad = [(c, str(g)[:600]) for c, good, g in res if not good]
-    assert len(res) >= 27 and not bad, bad
+    assert len(res) >= 30 and not bad, bad
 
 
 def test_false_alarm_rate_of_the_pass_rule_on_permuted_blocks(ext):

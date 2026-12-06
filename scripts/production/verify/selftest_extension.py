@@ -129,7 +129,7 @@ def build(root: Path, r1root: Path, seed: int = 11, faults: dict | None = None):
                 d = Path(r1root) / "reco" / o
                 d.mkdir(parents=True, exist_ok=True)
                 pq.write_table(pa.table({"event_id": ids, **{c: pa.array(r1rows[o][c], type=t) for c, t in sch}}),
-                               d / ec.release1_name(R1_PREFIX, o, s, e_last))
+                               d / ec.release1_name(R1_PREFIX, o, s, s + CHUNK - 1))      # full window, as Release 1
 
 
 def settings(root, r1root, release1=True) -> dict:
@@ -208,6 +208,35 @@ def run_cases(work: Path, record):
         R = by(res)
         record(f"ext_data_{name}", check, f"fail: {word}", R[check].details[:2],
                not R[check].passed and any(word in x for x in R[check].details))
+    # the last chunk of a release may be short while its Release 1 shard carries the full window in its name
+    d = work / "data_short_last_chunk"
+    build(d, d / "r1")
+    c4 = dict(settings(d, d / "r1"), release_events=RELEASE - 40)
+    for o in SCHEMAS:
+        f = d / "parquet" / GROUP[o] / o / shard_name(PREFIX, o, 1120, RELEASE - 1)
+        t = pq.read_table(f)
+        pq.write_table(t.slice(0, 40), f.with_name(shard_name(PREFIX, o, 1120, RELEASE - 41)))
+        f.unlink()
+    c4["release1"]["events"] = 1280          # Release 1 would cover the whole (shortened) release
+    for o, sch in R1_SCHEMAS.items():        # Release 1 shards of the last two chunk windows, full names
+        for s_ in (960, 1120):
+            rows = {c: [event(e, 11)[1][o][c] for e in range(s_, s_ + CHUNK)] for c, _ in sch}
+            pq.write_table(pa.table({"event_id": pa.array(range(s_, s_ + CHUNK), type=pa.uint32()),
+                                     **{c: pa.array(rows[c], type=t) for c, t in sch}}),
+                           d / "r1" / "reco" / o / ec.release1_name(R1_PREFIX, o, s_, s_ + CHUNK - 1))
+    ec.block_report(c4, 0, d / "block0.parquet")
+    res, meta = ec.block_report(c4, 2, d / "block2.parquet", d / "block0.parquet")
+    record("ext_short_last_chunk_reads_full_release1_window", "block_report", "all pass, 360 events paired",
+           {r.check: [r.failed, r.details[:1]] for r in res},
+           all(r.passed for r in res) and by(res)["extension_release1"].info["events_with_release1"] == 360
+           and any(k.endswith("events1120-1279.parquet") for k in meta["release1_files"]))
+    # a pooled test is the sum of its bins
+    S2 = {"a_00": np.array([1.0, 2.0]), "a_01": np.array([3.0, 0.0]), "d_00": np.array([2.0, 2.0]), "d_01": np.array([4.0, 2.0])}
+    v, V, dmin = ec.ratio_stat(S2, [(1, ["a_00", "a_01"], ["d_00", "d_01"])])
+    record("ext_pooled_columns_are_summed", "ratio_stat", "6/10", [v, dmin], abs(v - 0.6) < 1e-12 and dmin == 10)
+    names = [t["name"] for t in ec.test_list()]
+    record("ext_test_list_is_fixed_and_unique", "test_list", "272 distinct tests", len(names),
+           len(names) == len(set(names)) == 272)
     # an event without a Release 1 tracks row: a problem unless the frozen settings declare it
     d = work / "data_r1_gap"
     build(d, d / "r1")
