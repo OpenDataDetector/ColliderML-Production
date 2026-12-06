@@ -58,7 +58,9 @@ def split_native(clean: Path, native: Path, out: Path, nev: int):
         for f_, b in FMAP.items():
             arr[b] = ak.Array([[float(x) if x is not None else np.nan for x in vt.column(f_)[i].as_py()] for i in sel])
         with uproot.recreate(d / "performance_vertexing.root") as f:
-            f["vertexing"] = arr
+            # a TTree in every uproot version (from 5.7, f["vertexing"] = arr writes an RNTuple)
+            f.mktree("vertexing", {k: ("var * float64" if isinstance(x, ak.Array) else x.dtype) for k, x in arr.items()})
+            f["vertexing"].extend(arr)
     return out
 
 
@@ -110,11 +112,11 @@ def run_cases(work: Path, clean: Path, native: Path, nev: int, chunk: int, prefi
 
     # missing shard of the chunk
     c = mutated("missing_shard")
-    next((c / "parquet/reco/tracks").glob("*events3-5.parquet")).unlink()
+    next((c / "parquet/reco/tracks").glob("*events0000003-0000005.parquet")).unlink()
     expect("missing_shard", vc(c), "chunk_view", "missing")
     # foreign chunk: a broken shard of the OTHER chunk does not affect this chunk (not read)
     c = mutated("foreign_chunk_broken")
-    pq.write_table(pa.table({"event_id": pa.array([99], pa.uint32())}), next((c / "parquet/reco/tracks").glob("*events0-2.parquet")))
+    pq.write_table(pa.table({"event_id": pa.array([99], pa.uint32())}), next((c / "parquet/reco/tracks").glob("*events0000000-0000002.parquet")))
     res = vc(c, k=1)
     record("chunk_foreign_chunk_not_read", "verify_chunk", "all pass", {n: r.details[:1] for n, r in res.items() if not r.passed},
            all(r.passed for r in res.values()))
@@ -162,7 +164,7 @@ def run_cases(work: Path, clean: Path, native: Path, nev: int, chunk: int, prefi
     # D6 policy (rule M2): one non-PSD covariance is counted, not failed, below the ceiling; above it the chunk fails;
     # a non-finite vertex position always fails
     c = mutated("d6_nonpsd")
-    f = next((c / "parquet/reco/tracks").glob("*events3-5.parquet"))
+    f = next((c / "parquet/reco/tracks").glob("*events0000003-0000005.parquet"))
     t = pq.read_table(f)
     col = t.column("cov_d0_z0").to_pylist()
     dd, zz = t.column("cov_d0_d0").to_pylist(), t.column("cov_z0_z0").to_pylist()
@@ -178,7 +180,7 @@ def run_cases(work: Path, clean: Path, native: Path, nev: int, chunk: int, prefi
     record("chunk_d6_above_ceiling", "track_numeric_d6", "fail: above the ceiling", r.to_dict(),
            not r.passed and any("above the ceiling" in d for d in r.details))
     c = mutated("d6_nan_position")
-    f = next((c / "parquet/reco/vertices").glob("*events3-5.parquet"))
+    f = next((c / "parquet/reco/vertices").glob("*events0000003-0000005.parquet"))
     t = pq.read_table(f)
     z = t.column("z").to_pylist()
     k = next(i for i, x in enumerate(z) if x)
@@ -258,7 +260,7 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
     # ---- D7: a non-PSD vertex holding a track with a non-positive variance is counted; without one it fails
     def d7_case(name, defect_track):
         c = mutated(name)
-        fv = next((c / "parquet/reco/vertices").glob("*events3-5.parquet"))
+        fv = next((c / "parquet/reco/vertices").glob("*events0000003-0000005.parquet"))
         V = pq.read_table(fv)
         ev = V.column("event_id").to_pylist()
         i = next(k for k, x in enumerate(V.column("track_ids").to_pylist()) if x and x[0])
@@ -266,7 +268,7 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
         yy = V.column("cov_yy").to_pylist(); yy[i][0] = -abs(yy[i][0]) - 1e-6
         pq.write_table(_set(V, "cov_yy", yy), fv)
         if defect_track:
-            ft = next((c / "parquet/reco/tracks").glob("*events3-5.parquet"))
+            ft = next((c / "parquet/reco/tracks").glob("*events0000003-0000005.parquet"))
             T = pq.read_table(ft)
             j = T.column("event_id").to_pylist().index(e)
             zz = T.column("cov_z0_z0").to_pylist(); zz[j][tid] = -6.07e-4
@@ -289,7 +291,7 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
     tb.mkdir(exist_ok=True)
     for f in (clean / "parquet/truth/particles").glob("*.parquet"):
         t = pq.read_table(f)
-        if "events3-5" in f.name:
+        if "events0000003-0000005" in f.name:
             pid = t.column("particle_id").to_pylist()
             drop = len(pid[1]) - 1                    # event 4: last particle absent from the base
             t = pa.table({c: pa.array([x if k != 1 else x[:drop] for k, x in enumerate(t.column(c).to_pylist())]
@@ -302,13 +304,13 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
     record("chunk_d8_truth_base_added_row", "truth_base_superset", "pass, 1 added row", r.to_dict(),
            r.passed and r.info["n_added"] == 1 and r.info["added"] == [(4, dropped_id)])
     bad = base / "truth_base_changed"; shutil.copytree(tb, bad)
-    f = next(bad.glob("*events3-5.parquet")); t = pq.read_table(f)
+    f = next(bad.glob("*events0000003-0000005.parquet")); t = pq.read_table(f)
     px = t.column("px").to_pylist(); px[0][0] = float(np.float32(px[0][0]) * np.float32(1.0000002))
     pq.write_table(_set(t, "px", px), f)
     r = cv.truth_base_superset(view, bad, win1)
     expect("d8_truth_base_value_changed", {"truth_base_superset": r}, "truth_base_superset", "column px")
     c = mutated("d8_released_drops_base_row")
-    f = next((c / "parquet/truth/particles").glob("*events3-5.parquet")); t = pq.read_table(f)
+    f = next((c / "parquet/truth/particles").glob("*events0000003-0000005.parquet")); t = pq.read_table(f)
     t = pa.table({cc: pa.array([x if k != 0 else x[1:] for k, x in enumerate(t.column(cc).to_pylist())]
                                if cc != "event_id" else t.column(cc).to_pylist(), t.schema.field(cc).type)
                   for cc in t.column_names}, schema=t.schema)
@@ -330,7 +332,7 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
     for name, obj, col, reason in (("d8_simhit_dangling", "truth/tracker_simhits", "particle_id", "simhit particle ids not in truth"),
                                    ("d8_majority_dangling", "reco/tracks", "majority_particle_id", "majority ids not in truth")):
         c = mutated(name)
-        f = next((c / f"parquet/{obj}").glob("*events3-5.parquet")); t = pq.read_table(f)
+        f = next((c / f"parquet/{obj}").glob("*events0000003-0000005.parquet")); t = pq.read_table(f)
         x = t.column(col).to_pylist(); k = next(i for i, y in enumerate(x) if y); x[k][0] = 987654
         pq.write_table(_set(t, col, x), f)
         expect(name, vc(c), "links", reason)
@@ -364,7 +366,7 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
     record("carried_gap", "chunk_view", "problem: do not tile", probs, any("do not tile" in p_ for p_ in probs))
     # a missing expected event inside a carried shard (fixture: particles carried; event 4 removed)
     c = mutated("carried_missing_event")
-    f = next((c / "parquet/truth/particles").glob("*events3-5.parquet")); t = pq.read_table(f)
+    f = next((c / "parquet/truth/particles").glob("*events0000003-0000005.parquet")); t = pq.read_table(f)
     t = t.filter(pa.array([e != 4 for e in t.column("event_id").to_pylist()]))
     pq.write_table(t, f)
     v3, spec, probs = cv.chunk_view(c, prefix, win1, objects, ("particles",), None, str(base))

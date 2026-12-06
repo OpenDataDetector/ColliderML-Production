@@ -18,6 +18,10 @@ def main() -> int:
     if req:                     # .provenance_required: before the driver creates a log dir or loads an image
         print(f"provenance preflight: {req}")
         return 1
+    req = run_provenance.launch_record_error(cfg or {})
+    if req:                     # r9 H4: a production version dir needs the pinned launch record, before any write
+        print(f"provenance preflight: {req}")
+        return 1
     if not prov.get("require_pushed_commit"):
         return 0
     import cli_utils  # the same base-path guard run_stage applies, before the driver writes anything

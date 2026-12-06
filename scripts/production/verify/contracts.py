@@ -12,6 +12,9 @@ import json
 import sys
 from pathlib import Path
 
+SCHEMA_VERSION = "colliderml-release2-v23.1"   # footer key schema_version of every produced table (5c)
+DET_NOTE = ("Release 1 code of the hit's volume_id: 0 pixel neg endcap (16), 1 pixel barrel (17), 2 pixel pos endcap (18), 3 short strip neg endcap (23), 4 short strip barrel (24), 5 short strip pos endcap (25), 6 long strip neg endcap (28), 7 long strip barrel (29), 8 long strip pos endcap (30)")
+
 F, U8, U16, U32, U64, I8, I32, I64, B = "float", "uint8", "uint16", "uint32", "uint64", "int8", "int32", "int64", "bool"
 
 
@@ -59,19 +62,27 @@ CONTRACTS = {
         ("loc0", F, "mm", "", False), ("loc1", F, "mm", "", False), ("var_loc0", F, "mm^2", "> 0", False),
         ("var_loc1", F, "mm^2", "> 0 for 2D measurements", False),
         ("subspace", U8, "", "", False), ("x", F, "mm", "", False), ("y", F, "mm", "", False), ("z", F, "mm", "", False),
-        ("detector", U8, "", "", False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
+        ("detector", U8, "", DET_NOTE, False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
         ("surface_id", U32, "", "", False), ("size_loc0", U16, "", "", False), ("size_loc1", U16, "", "", False),
-        ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False), ("local_eta", F, "", "", False),
-        ("local_phi", F, "rad", "", False), ("global_eta", F, "", "", False), ("global_phi", F, "rad", "", False),
-        ("eta_angle", F, "rad", "", False), ("phi_angle", F, "rad", "", False)]] + [
+        ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False),
+        ("local_eta", F, "", "cluster direction L = (size_loc0 * pitch0, size_loc1 * pitch1, thickness) in the surface "
+                             "frame (u = loc0, v = loc1, n = u x v): asinh(L_n / hypot(L_u, L_v)); > 0", False),
+        ("local_phi", F, "rad", "atan2(L_v, L_u); in [0, pi/2]", False),
+        ("global_eta", F, "", "pseudorapidity of L rotated to the global frame", False),
+        ("global_phi", F, "rad", "azimuth of L rotated to the global frame", False),
+        ("eta_angle", F, "rad", "atan2(d.n, d.v), d = unit vector from the origin to the hit", False),
+        ("phi_angle", F, "rad", "atan2(d.n, d.u), d = unit vector from the origin to the hit", False)]] + [
         fld("particle_ids", LL(U64), note="MCParticle indices contributing to the measurement; no 0"),
         fld("simhit_ids", LL(U32), note="indices into truth/tracker_simhits of the same event", nullable=False)],
-    "tracker_simhits": [EV] + [fld(n, L(t), u, nullable=nn) for n, t, u, nn in [
-        ("true_x", F, "mm", False), ("true_y", F, "mm", False), ("true_z", F, "mm", False), ("true_time", F, "ns", True),
-        ("tpx", F, "GeV", False), ("tpy", F, "GeV", False), ("tpz", F, "GeV", False), ("tE", F, "GeV", False),
-        ("dE", F, "GeV", False), ("particle_id", U64, "", True), ("hit_index", U16, "", False),
-        ("detector", U8, "", False), ("volume_id", U8, "", False), ("layer_id", U16, "", False),
-        ("surface_id", U32, "", False)]],
+    "tracker_simhits": [EV] + [fld(n, L(t), u, note, nullable=nn) for n, t, u, nn, note in [
+        ("true_x", F, "mm", False, ""), ("true_y", F, "mm", False, ""), ("true_z", F, "mm", False, ""),
+        ("true_time", F, "ns", True, ""), ("tpx", F, "GeV", False, ""), ("tpy", F, "GeV", False, ""),
+        ("tpz", F, "GeV", False, ""), ("tE", F, "GeV", False, ""), ("dE", F, "GeV", False, ""),
+        ("particle_id", U64, "", True, ""),
+        ("hit_index", U16, "", False, "0..n-1 over the simhits of one particle_id of the event, ordered by true_time; "
+                                      "65535 without particle_id"),
+        ("detector", U8, "", False, DET_NOTE), ("volume_id", U8, "", False, ""), ("layer_id", U16, "", False, ""),
+        ("surface_id", U32, "", False, "")]],
     "vertices": [EV] + [fld(n, L(t), u, note) for n, t, u, note in [
         ("vertex_id", U16, "", "0..N-1, AMVF order"), ("x", F, "mm", ""), ("y", F, "mm", ""), ("z", F, "mm", ""),
         ("cov_xx", F, "mm^2", "> 0"), ("cov_xy", F, "mm^2", ""), ("cov_xz", F, "mm^2", ""), ("cov_yy", F, "mm^2", "> 0"),
@@ -85,9 +96,12 @@ CONTRACTS = {
         fld("track_weights", LL(F), "", "AMVF weight per track_ids entry (NaN where AMVF returned a non-finite weight); n_tracks = count(weight > 0.1)"),
         fld("truth_interaction", L(I32), "", "vertex_primary of the position-matched reconstructable interaction, -1 none"),
         fld("truth_interaction_dz", L(F), "mm", "z_reco - z_truth of that match, NaN if none; |dz| <= 0.1")],
-    "calo_cells": [EV] + [fld(n, t, u) for n, t, u in [
-        ("detector", L(U8), ""), ("cell_id", L(U64), ""), ("energy", L(F), "GeV"), ("x", L(F), "mm"), ("y", L(F), "mm"),
-        ("z", L(F), "mm"), ("time", L(F), "ns"), ("contrib_particle_ids", LL(U64), ""), ("contrib_energies", LL(F), "GeV")]],
+    "calo_cells": [EV] + [fld(n, t, u, note) for n, t, u, note in [
+        ("detector", L(U8), "", "9 ECAL neg endcap, 10 ECAL barrel, 11 ECAL pos endcap, 12 HCAL neg endcap, 13 HCAL "
+                                "barrel, 14 HCAL pos endcap"),
+        ("cell_id", L(U64), "", ""), ("energy", L(F), "GeV", ""), ("x", L(F), "mm", ""), ("y", L(F), "mm", ""),
+        ("z", L(F), "mm", ""), ("time", L(F), "ns", ""), ("contrib_particle_ids", LL(U64), "", ""),
+        ("contrib_energies", LL(F), "GeV", "Geant4 deposit per contributing particle, GeV (not MeV)")]],
     "calo_clusters": [EV] + [fld(n, t, u, note) for n, t, u, note in [
         ("cluster_id", L(U32), "", "0..N-1"), ("energy", L(F), "GeV", "> 0"), ("x", L(F), "mm", ""),
         ("y", L(F), "mm", ""), ("z", L(F), "mm", ""), ("cell_ids", LL(U64), "", "calo_cells.cell_id values")]],
@@ -117,12 +131,25 @@ CONTRACTS["particles_pu0"] = _P18 + [fld(n, t, u) for n, t, u in [
     ("endpoint_z", L(F), "mm"), ("endpoint_px", L(F), "GeV"), ("endpoint_py", L(F), "GeV"), ("endpoint_pz", L(F), "GeV")]]
 
 
+# Contracts of tables that v23 does not write itself.
+CARRIED_NOTE = {
+    "particles_pu0": "PU0 truth/particles is carried: each v23 shard is a link, under the v23 name with the "
+                     "zero-padded event range, to the hard_scatter v21 file of the same events. The files have no "
+                     "schema_version, table or column_notes footer keys (the one exception of the schema check, "
+                     "vlib.FOOTER_EXEMPT_CARRIED); columns and units are those of this contract.",
+}
+
+
 def write(out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     man = {}
     for name, fields in CONTRACTS.items():
         p = out_dir / f"{name}.json"
-        p.write_text(json.dumps({"object": name, "status": "draft", "fields": fields}, indent=1) + "\n")
+        doc = {"object": name, "status": "draft", "schema_version": SCHEMA_VERSION}
+        if name in CARRIED_NOTE:
+            doc["carried"] = CARRIED_NOTE[name]
+        doc["fields"] = fields
+        p.write_text(json.dumps(doc, indent=1) + "\n")
         man[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
     (out_dir / "MANIFEST.json").write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
     return man

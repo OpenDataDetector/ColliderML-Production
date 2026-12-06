@@ -28,19 +28,21 @@ from acts import UnitConstants as u
 logger = logging.getLogger(__name__)
 
 
-# ODD volume_id → per-subsystem detector enum. Same numbering as
-# colliderml-production's encode_tracker_detector(), so downstream
-# parquet consumers don't have to remap.
+# ODD volume_id -> detector code of the tracker tables (Release 1 numbering, one code per tracker volume;
+# the same table as postprocessing/utils/tracker_tables.TRACKER_VOLUME_DETECTOR_CODES, which packaging applies
+# again from volume_id). The volume ids are those of the ODD tracking geometry of the sw:pr-8 image, as read
+# back from the hit tables. Until v22 this map was keyed by the volume ids of another geometry build
+# (7, 8, 9, 12, 13, 14, 16, 17, 18), which gave 6, 7, 8 for the pixel volumes and 255 for every strip hit.
 _ODD_TRACKER_VOLUME_MAP: dict[int, int] = {
-    7: 0,   # PixelEndcapNeg
-    8: 1,   # PixelBarrel
-    9: 2,   # PixelEndcapPos
-    12: 3,  # ShortStripEndcapNeg
-    13: 4,  # ShortStripBarrel
-    14: 5,  # ShortStripEndcapPos
-    16: 6,  # LongStripEndcapNeg
-    17: 7,  # LongStripBarrel
-    18: 8,  # LongStripEndcapPos
+    16: 0,  # PixelEndcapNeg
+    17: 1,  # PixelBarrel
+    18: 2,  # PixelEndcapPos
+    23: 3,  # ShortStripEndcapNeg
+    24: 4,  # ShortStripBarrel
+    25: 5,  # ShortStripEndcapPos
+    28: 6,  # LongStripEndcapNeg
+    29: 7,  # LongStripBarrel
+    30: 8,  # LongStripEndcapPos
 }
 
 

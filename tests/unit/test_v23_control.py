@@ -105,6 +105,17 @@ def test_finalizer_refuses_with_a_held_unit_lock(tmp_path):
 
 SHA = "a" * 40
 IMG = {"sim": "1" * 64, "reco": "2" * 64}
+COUNTS = {"expected": 1, "examined": 1, "failed": 0, "skipped": 0}      # r10: a passing result carries its counts
+
+
+def _auth_file(path, doc, mode=0o440):
+    """An authorization as r10 requires it: read-only (0440), returned with the sha256 the lead would give."""
+    path = Path(path)
+    if path.exists():
+        os.chmod(path, 0o600)
+    path.write_text(json.dumps(doc))
+    os.chmod(path, mode)
+    return rp.sha256_file(path)
 
 
 def _rec_file(prov, stem, k, **kw):
@@ -274,6 +285,8 @@ def _pub_fixture(tmp_path, monkeypatch):
     mp = tmp_path / "manifest.json"
     mp.write_text(json.dumps(man))
     monkeypatch.setattr(vc, "release_preflight", lambda *a, **k: [])
+    # the evidence receipt of publication has its own test (test_v23_release_evidence.py)
+    monkeypatch.setattr(vc, "verification_receipt_problems", lambda *a, **k: [])
     return rec, v, f, man, mp, tmp_path / "published"
 
 
@@ -362,20 +375,20 @@ def test_f_authorization_outside_repo_and_bound_decisions(tmp_path):
     good = {"approved_sha": "b" * 40, "authorized_by": "lead", "date": "2026-11-28",
             "decision_records": {str(dec): rp.sha256_file(dec)}}
     f = tmp_path / "auth.json"
-    f.write_text(json.dumps(good))
-    auth, probs = vc.load_authorization(str(f))
+    sha = _auth_file(f, good)
+    auth, probs = vc.load_authorization(str(f), sha)
     assert probs == [] and auth["approved_sha"] == "b" * 40
     inside = REPO / "configs_production" / ".auth_test_tmp.json"
     try:
-        inside.write_text(json.dumps(good))
-        assert vc.load_authorization(str(inside))[1], "an authorization inside the repo (would dirty the tree) is refused"
+        sha_in = _auth_file(inside, good)
+        assert vc.load_authorization(str(inside), sha_in)[1], "an authorization inside the repo (would dirty the tree) is refused"
     finally:
         inside.unlink()
-    f.write_text(json.dumps(dict(good, approved_sha="FILL_AT_SIGN_OFF")))
-    assert any("40 hex" in x for x in vc.load_authorization(str(f))[1])
+    sha = _auth_file(f, dict(good, approved_sha="FILL_AT_SIGN_OFF"))
+    assert any("40 hex" in x for x in vc.load_authorization(str(f), sha)[1])
     dec.write_text("edited after signing")
-    f.write_text(json.dumps(good))
-    assert any("decision record" in x for x in vc.load_authorization(str(f))[1])
+    sha = _auth_file(f, good)
+    assert any("decision record" in x for x in vc.load_authorization(str(f), sha)[1])
     # the tracked spec keeps its placeholder: freezing never needs an edit of it
     spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
     assert spec["approved_sha"] == "FILL_AT_SIGN_OFF" and spec["campaigns"]["full_pileup"]["carried"] == []
@@ -564,12 +577,13 @@ def _report(rec, cr, i, shards, **meta_over):
     w = list(vc.chunk_window(i, cr["chunk_size"], cr["release_events"]))
     cdir = (Path(rec["verifier"]["dir"]) / "contracts").resolve()
     checks_ = ["chunk_view", "inventory", "event_identity", "schema", "links", "coverage", "shared_hits", "track_numeric_d6"]
-    meta = {"cmd": {"chunk": i, "prefix": cr["prefix"]}, "window": w, "launch_digest": rec["digest"],
+    meta = {"cmd": {"chunk": i, "prefix": cr["prefix"], "particles_contract": "particles_pu200"},
+            "contracts_read": {"particles_pu200.json": "c" * 64}, "window": w, "launch_digest": rec["digest"],
             "verifier_sha256": rec["verifier"]["digests"], "objects": cr["objects"] + cr["carried_objects"],
             "carried": cr["carried_objects"], "contracts_dir": str(cdir),
             "contracts_sha256": {"files": {"particles_pu200.json": "c" * 64}}, "summary_sha256": "s" * 64,
             "shards": shards} | meta_over
-    return {"meta": meta, "all_pass": True, "results": [{"check": c, "pass": True} for c in checks_]}
+    return {"meta": meta, "all_pass": True, "results": [{"check": c, "pass": True, **COUNTS} for c in checks_]}
 
 
 def test_a_verification_report_must_match_the_frozen_contract(tmp_path, mini):
@@ -578,6 +592,7 @@ def test_a_verification_report_must_match_the_frozen_contract(tmp_path, mini):
     rec["verifier"] = {"dir": str(tmp_path / "verify"), "digests": {"contracts/particles_pu200.json": "c" * 64, "checks.py": "d" * 64}}
     cr["prefix"] = "full_pileup.ttbar.v23"
     cr["carried_objects"] = ["particles"]
+    cr["verify"] = {"particles_contract": "particles_pu200"}
     carried = tmp_path / "carried.events3-5.parquet"
     carried.write_text("v1 truth")
     cr["carried"] = {"particles": {str(carried): vc.stat_of(carried)}}
@@ -608,7 +623,7 @@ def test_a_verification_report_must_match_the_frozen_contract(tmp_path, mini):
     no_base = _report(rec, cr, 1, {shard: "h" * 64, os.path.realpath(carried): "t" * 64},
                       source_manifests={"m.json": "m" * 64})
     for r_ in (with_base, wrong_base, no_base):
-        r_["results"].append({"check": "source_manifest", "pass": True})
+        r_["results"].append({"check": "source_manifest", "pass": True, **COUNTS})
     assert vc.verification_report_problems(rec, cr, 1, with_base, {shard: "h" * 64}) == []
     assert any("read bytes differ" in x for x in vc.verification_report_problems(rec, cr, 1, wrong_base, {shard: "h" * 64}))
     assert any("not read" in x for x in vc.verification_report_problems(rec, cr, 1, no_base, {shard: "h" * 64}))
@@ -627,7 +642,7 @@ def test_a_p5_and_decisions_bind(tmp_path, monkeypatch):
     tb = tmp_path / "tracking_bound.json"
     good = {"all_pass": True, "meta": {"campaign": "full_pileup", "runs": [0, 50, 1562], "launch_digest": "L" * 64,
                                         "verifier_sha256": {"a.py": "1" * 64}},
-            "results": [{"check": "production_tracking_bound", "pass": True, "info": {"n_conclusive_p5_bins": 7},
+            "results": [{"check": "production_tracking_bound", "pass": True, **COUNTS, "info": {"n_conclusive_p5_bins": 7},
                          "thresholds": {"rule": "no_significant_loss"}}]}
     tb.write_text(json.dumps(good))
     assert vc.tracking_bound_problems(rec, "full_pileup", tb) == []
@@ -974,9 +989,13 @@ def _release_fixture(mini, tmp_path):
                "meta": {"campaign": "full_pileup", "runs": [0, 1], "launch_digest": "L" * 64,
                         "verifier_sha256": {"a.py": "1" * 64}, "ref_version_dir": str(ref), "cand_version_dir": str(v),
                         "inputs_sha256": h, "cmd": {"cmd": "tracking-release"}},
-               "results": [{"check": "release_tracking_check", "pass": True,
-                            "thresholds": {"rule": "no_significant_loss", "runs": [0, 1], "release_events": 6, "run_size": 4},
-                            "info": {"paired_events": 6, "n_conclusive_p5_bins": 3}}]}
+               "results": [{"check": "release_tracking_check", "pass": True, **COUNTS,
+                            "thresholds": {"rule": "no_significant_loss", "runs": [0, 1], "release_events": 6, "run_size": 4,
+                                           "d2_fake_bins": []},
+                            "info": {"paired_events": 6, "n_conclusive_p5_bins": 3, "gate_details_other": [],
+                                     "d2_exceptions_used": [],
+                                     "gate_info": {"p5_conclusive": [{"bin": f"b{k}", "lower": -0.01, "upper": 0.01}
+                                                                     for k in range(3)]}}}]}
         for k, val in over.items():
             sect, key = k.split("__")
             if sect == "doc":
@@ -1000,7 +1019,7 @@ def test_r8_c1_full_release_report_binds_to_the_launch_record(mini, tmp_path):
     assert vc.tracking_release_problems(rec, "full_pileup", report(tr)) == []
     bad = {"failed": dict(doc__all_pass=False), "for campaign": dict(meta__campaign="hard_scatter"),
            "not bound": dict(meta__launch_digest="X" * 64), "another verifier": dict(meta__verifier_sha256={}),
-           "every released run": dict(thresholds__runs=[0]), "paired events": dict(info__paired_events=4),
+           "paired released run": dict(thresholds__runs=[0]), "paired events": dict(info__paired_events=4),
            "conclusive": dict(info__n_conclusive_p5_bins=0), "P5 rule": dict(thresholds__rule="production"),
            "release extent": dict(thresholds__release_events=4), "is not the frozen": dict(meta__ref_version_dir=str(v)),
            "same directory": dict(meta__cand_version_dir=str(ref))}
@@ -1032,6 +1051,21 @@ def _prod_rec(version_dir, **kw):
     return {"campaigns": {"full_pileup": {"version_dir": str(version_dir)}}, **kw}
 
 
+def _full_prod_rec(version_dir, **kw):
+    """A record with everything r10 requires of a production record (production_record_problems)."""
+    auth = {"approved_sha": "a" * 40, "purpose": "production", "authorized_by": "lead", "date": "2026-12-06"}
+    rec = {"mode": "production", "approved_sha": "a" * 40, "authorization": auth, "authorization_sha256": "f" * 64,
+           "require_tracking_bound": True, "require_tracking_release": True, "require_release_rehash": True,
+           "accepted_shas": {},
+           "launch_spec": {"path": "/spec.yaml", "sha256": "5" * 64, "tracked": True},
+           "approved_decision_records": {"/plan.md": "d" * 64},
+           "campaigns": {"full_pileup": {"version_dir": str(version_dir), "require_protected_parents": True,
+                                         "parent_names": ["edm4hep.root"], "unit_ranges": {},
+                                         "parents": {"0": {"edm4hep.root": {"files": {".": {"sha256": "e" * 64}}}}}}}}
+    rec.update(kw)
+    return rec
+
+
 def test_r8_c4_production_roots_need_a_production_authorization(tmp_path, monkeypatch):
     root = vc.PRODUCTION_ROOTS[0]
     staging = f"{root}/staging/simulation/full_pileup/ttbar/v23"
@@ -1040,11 +1074,11 @@ def test_r8_c4_production_roots_need_a_production_authorization(tmp_path, monkey
     assert vc.production_record_problems(_prod_rec(tmp_path)) == []                      # rehearsal root
     assert vc.production_record_problems(_prod_rec(staging))                             # pre-r8 record: no mode
     assert vc.production_record_problems(_prod_rec(staging, mode="rehearsal"))
-    auth = {"approved_sha": "a" * 40, "purpose": "production"}
-    assert vc.production_record_problems(_prod_rec(staging, mode="production", authorization=auth,
-                                                   authorization_sha256="f" * 64)) == []
+    full = _full_prod_rec(staging)
+    auth = full["authorization"]
+    assert vc.production_record_problems(full) == []
     assert any("purpose" in x for x in vc.production_record_problems(
-        _prod_rec(staging, mode="production", authorization=dict(auth, purpose="dry_run"), authorization_sha256="f" * 64)))
+        _full_prod_rec(staging, authorization=dict(auth, purpose="dry_run"))))
     assert any("without an authorization" in x for x in vc.production_record_problems(_prod_rec(staging, mode="production")))
     # the committed production spec uses no rehearsal relaxation; each relaxation is listed
     spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
@@ -1067,13 +1101,13 @@ def test_r8_c4_freeze_without_authorization_refuses_the_production_spec(tmp_path
     assert "production staging roots" in capsys.readouterr().out
     dec = tmp_path / "plan.md"; dec.write_text("plan")
     a = tmp_path / "auth.json"
-    a.write_text(json.dumps({"approved_sha": "a" * 40, "authorized_by": "x", "date": "d",
-                             "decision_records": {str(dec): rp.sha256_file(dec)}}))
-    assert vc.freeze(str(REPO / "configs_production/v23_launch_spec.yaml"), str(out), str(a)) == 1 and not out.exists()
+    sha = _auth_file(a, {"approved_sha": "a" * 40, "authorized_by": "x", "date": "d",
+                         "decision_records": {str(dec): rp.sha256_file(dec)}})
+    assert vc.freeze(str(REPO / "configs_production/v23_launch_spec.yaml"), str(out), str(a), sha) == 1 and not out.exists()
     assert "purpose" in capsys.readouterr().out
-    a.write_text(json.dumps({"approved_sha": "a" * 40, "authorized_by": "x", "date": "d", "purpose": "launch",
-                             "decision_records": {str(dec): rp.sha256_file(dec)}}))
-    assert vc.load_authorization(str(a))[1]
+    sha = _auth_file(a, {"approved_sha": "a" * 40, "authorized_by": "x", "date": "d", "purpose": "launch",
+                         "decision_records": {str(dec): rp.sha256_file(dec)}})
+    assert vc.load_authorization(str(a), sha)[1]
 
 
 def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, tmp_path, monkeypatch, capsys):
@@ -1094,7 +1128,7 @@ def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, t
 def test_r8_c5_authorization_binds_the_verifier_digests(tmp_path):
     vdir = REPO / "scripts" / "production" / "verify"
     dig = vc._verifier_digests(str(vdir))
-    assert len(dig) == 22 and all(vc.tracked_in_repo(vdir / k) for k in dig)
+    assert len(dig) == 23 and all(vc.tracked_in_repo(vdir / k) for k in dig)
     assert vc.verifier_authorization_problems({}, str(vdir), dig) == []                     # rehearsal
     assert vc.verifier_authorization_problems({"verifier_digests": dig}, str(vdir), dig) == []
     assert any("verifier_digests missing" in x for x in vc.verifier_authorization_problems({"x": 1}, str(vdir), dig))

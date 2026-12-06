@@ -36,3 +36,26 @@ rule or another verifier (C1); P5 counts and input sha256 come from one explicit
 (`read_native_arm`, C2); each run's local event ids are range- and completeness-checked before the merge, run 1562
 clipped to entries 0-31 (C3); the full-release check fails on any P4, P6 or P7 failure outside the D2 fake-rate bins.
 Self-test: 185 cases pass (also `tests/unit/test_v23_verifier.py`).
+
+r10 (2026-12-06, Daniel's decisions 5a to 5c): `inventory` requires the zero-padded event range
+(`events0000000-0000999`, `vlib.EVENT_DIGITS` = 7 = the packager's `event_digits`) in the name of every shard named
+after the release, produced or carried; only a carried shard read under its parent's own prefix keeps its name.
+`schema` requires the footer keys `schema_version` (the contract's, `contracts.SCHEMA_VERSION`) and `table` on
+every shard, with one named exception, `vlib.FOOTER_EXEMPT_CARRIED`: the carried PU0 truth/particles, which are
+links to the v21 files (stated in `contracts/particles_pu0.json`, key `carried`); any other carried object without
+the footer fails. New check `tracker_columns` (detector equal to the Release 1 code of the hit's volume_id,
+`hit_index` 0..n-1 per particle in true_time order, the six cluster-direction columns of tracker_hits finite and
+not all 0), mandatory in the chunk coverage when a tracker table is among the objects. `identity` takes
+`recoded=checks.V23_RECODED_VS_V22` for the comparison of v23 native tables with v22: the `detector` column of
+tracker_hits and tracker_simhits is named, and checked on both sides (v22 codes in the reference, Release 1
+codes in the candidate), every other column must be identical. Contracts regenerated (notes, `schema_version`).
+Self-test: 211 cases pass.
+
+## Reduced tables (decision 10 of 2026-12-06)
+
+`reduced_roundtrip.py` decodes every reduced shard of a chunk (`<version>/parquet/reduced/`, format in
+`../reduced_format/SPEC.md`) and compares it with the standard shard: `reduced_inventory`, `reduced_roundtrip`
+(exact columns bit for bit, lossy columns inside the declared bound) and `reduced_physics`. `chunk_verify.py chunk
+--reduced` runs the three, hashes the reduced shards into the report and makes them mandatory in `coverage`; the
+controller passes the flag when the package config has `reduced_format`. `python reduced_roundtrip.py --selftest`
+runs the injected-fault cases.

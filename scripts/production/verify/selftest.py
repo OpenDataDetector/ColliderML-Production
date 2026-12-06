@@ -26,7 +26,7 @@ import checks  # noqa: E402
 import contracts  # noqa: E402
 import tracking_metrics as tm  # noqa: E402
 import vertex_bench as vb  # noqa: E402
-from vlib import C_MM_PER_NS, GROUP, sha256  # noqa: E402
+from vlib import C_MM_PER_NS, EVENT_DIGITS, GROUP, sha256, shard_name  # noqa: E402
 
 PREFIX = "fix.ttbar.v23"
 CHUNK = 3
@@ -66,17 +66,17 @@ def event_payload(e):
         for k in range(8):
             for c, v in (("true_x", 30.0 * k), ("true_y", 1.0), ("true_z", vz[p] + k), ("true_time", 0.1 * k),
                          ("tpx", mom[p][0]), ("tpy", mom[p][1]), ("tpz", mom[p][2]), ("tE", part["energy"][p - 1]),
-                         ("dE", 1e-4), ("particle_id", p), ("hit_index", k), ("detector", 1), ("volume_id", 16 + k // 4),
+                         ("dE", 1e-4), ("particle_id", p), ("hit_index", k), ("detector", k // 4), ("volume_id", 16 + k // 4),
                          ("layer_id", 2 * (k % 4) + 2), ("surface_id", k)):
                 sim[c].append(v)
     nh = len(sim["particle_id"])
     hits = {"loc0": list(rng.normal(size=nh)), "loc1": list(rng.normal(size=nh)), "var_loc0": [1e-4] * nh,
             "var_loc1": [1e-4] * nh, "time": [0.0] * nh, "var_time": [0.0] * nh, "subspace": [3] * nh,
-            "x": sim["true_x"], "y": sim["true_y"], "z": sim["true_z"], "detector": [1] * nh,
+            "x": sim["true_x"], "y": sim["true_y"], "z": sim["true_z"], "detector": sim["detector"],
             "volume_id": sim["volume_id"], "layer_id": sim["layer_id"], "surface_id": sim["surface_id"],
             "size_loc0": [1] * nh, "size_loc1": [1] * nh, "n_channels": [1] * nh, "sum_activation": [1.0] * nh,
-            "local_eta": [0.0] * nh, "local_phi": [0.0] * nh, "global_eta": [0.0] * nh, "global_phi": [0.0] * nh,
-            "eta_angle": [0.0] * nh, "phi_angle": [0.0] * nh,
+            "local_eta": [1.2] * nh, "local_phi": [0.7] * nh, "global_eta": [0.3] * nh, "global_phi": [-2.0] * nh,
+            "eta_angle": [1.5] * nh, "phi_angle": [-1.4] * nh,
             "particle_ids": [[p] for p in sim["particle_id"]], "simhit_ids": [[i] for i in range(nh)]}
     if e == SPARSE:
         tr_hits = []
@@ -163,7 +163,9 @@ def build_clean(cand: Path, native: Path):
         for a in range(0, NEV, CHUNK):
             b = min(a + CHUNK, NEV) - 1
             t = make_table(obj, [(e, payloads[e][obj]) for e in range(a, b + 1)])
-            pq.write_table(t, d / f"{PREFIX}.{GROUP[obj]}.{obj}.events{a}-{b}.parquet")
+            # footer as the v23 packager writes it (schema_version and table), zero-padded name
+            t = t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": f"{GROUP[obj]}/{obj}"})
+            pq.write_table(t, d / shard_name(PREFIX, obj, a, b))
     # native run (run 0, run_size NEV): native time units (mm) for the time columns
     for obj in ("particles", "tracker_simhits", "tracker_hits", "tracks", "truth_tracks"):
         d = native / obj
@@ -198,7 +200,7 @@ def build_clean(cand: Path, native: Path):
 # ----------------------------------------------------------------------------------------- mutations
 def rewrite(cand, obj, window_start, fn):
     """Apply fn(table) -> table to one shard (keeps its name)."""
-    f = next(p for p in (cand / "parquet" / GROUP[obj] / obj).glob(f"*.events{window_start}-*.parquet"))
+    f = next(p for p in (cand / "parquet" / GROUP[obj] / obj).glob(f"*.events{window_start:0{EVENT_DIGITS}d}-*.parquet"))
     t = pq.read_table(f)
     pq.write_table(fn(t), f)
 
@@ -210,7 +212,7 @@ def set_cell(t, col, row_i, value, typ=None):
 
 
 def m_missing_shard(c):
-    next((c / "parquet/reco/tracks").glob("*events3-*")).unlink()
+    next((c / "parquet/reco/tracks").glob("*events0000003-*")).unlink()
 
 
 def m_dotfile(c):
@@ -218,7 +220,7 @@ def m_dotfile(c):
 
 
 def m_bad_name(c):
-    f = next((c / "parquet/reco/pfos").glob("*events3-*"))
+    f = next((c / "parquet/reco/pfos").glob("*events0000003-*"))
     f.rename(f.with_name(f.name.replace("fix.ttbar.v23", "fix.ttbar.v22")))
 
 
@@ -355,7 +357,74 @@ def m_vtx_wrong_dz(c):
     rewrite(c, "vertices", 0, lambda t: set_cell(t, "truth_interaction_dz", 0, [-0.09, float("nan")]))
 
 
+# ---- v23 table fixes (Daniel 2026-12-06): shard names, footers, detector codes, hit_index, hit angles
+def m_unpadded_name(c):
+    f = next((c / "parquet/reco/pfos").glob("*events0000003-*"))
+    f.rename(f.with_name(f.name.replace("events0000003-0000005", "events3-5")))
+
+
+def m_no_schema_version(c):
+    rewrite(c, "tracks", 0, lambda t: t.replace_schema_metadata({"table": "reco/tracks"}))
+
+
+def m_other_schema_version(c):
+    rewrite(c, "pfos", 0, lambda t: t.replace_schema_metadata({"schema_version": "colliderml-release2-v22", "table": "reco/pfos"}))
+
+
+def m_wrong_table_key(c):
+    rewrite(c, "tracks", 0, lambda t: t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION,
+                                                                 "table": "reco/truth_tracks"}))
+
+
+def _set_hits(c, obj, col, fn):
+    rewrite(c, obj, 0, lambda t: set_cell(t, col, 1, fn(t.column(col)[1].as_py())))
+
+
+def m_strip_code_255(c):
+    _set_hits(c, "tracker_hits", "detector", lambda v: [255] + v[1:])
+
+
+def m_v22_pixel_code(c):    # v22 wrote 6 for volume 16
+    _set_hits(c, "tracker_simhits", "detector", lambda v: [6] + v[1:])
+
+
+def m_hit_index_unset(c):
+    _set_hits(c, "tracker_simhits", "hit_index", lambda v: [65535] * len(v))
+
+
+def m_hit_index_gap(c):
+    _set_hits(c, "tracker_simhits", "hit_index", lambda v: v[:7] + [9] + v[8:])
+
+
+def m_hit_index_against_time(c):
+    _set_hits(c, "tracker_simhits", "hit_index", lambda v: [1, 0] + v[2:])
+
+
+def m_angle_all_zero(c):
+    _set_hits(c, "tracker_hits", "phi_angle", lambda v: [0.0] * len(v))
+
+
+def m_angle_nan(c):
+    _set_hits(c, "tracker_hits", "global_eta", lambda v: [float("nan")] + v[1:])
+
+
+def m_local_phi_range(c):
+    _set_hits(c, "tracker_hits", "local_phi", lambda v: [-0.2] + v[1:])
+
+
 MUTATIONS = [  # name, function, check that must fail, substring that must appear in its details
+    ("unpadded_event_range", m_unpadded_name, "inventory", "not zero-padded"),
+    ("footer_without_schema_version", m_no_schema_version, "schema", "footer metadata"),
+    ("footer_other_schema_version", m_other_schema_version, "schema", "footer metadata"),
+    ("footer_wrong_table", m_wrong_table_key, "schema", "footer metadata"),
+    ("strip_detector_255", m_strip_code_255, "tracker_columns", "not the Release 1 code"),
+    ("pixel_detector_v22_code", m_v22_pixel_code, "tracker_columns", "not the Release 1 code"),
+    ("hit_index_all_unset", m_hit_index_unset, "tracker_columns", "65535"),
+    ("hit_index_gap", m_hit_index_gap, "tracker_columns", "not 0..n-1"),
+    ("hit_index_against_time", m_hit_index_against_time, "tracker_columns", "not ordered in true_time"),
+    ("angle_column_all_zero", m_angle_all_zero, "tracker_columns", "is 0 for every hit"),
+    ("angle_nan", m_angle_nan, "tracker_columns", "not finite"),
+    ("local_phi_out_of_range", m_local_phi_range, "tracker_columns", "local_phi outside"),
     ("missing_shard", m_missing_shard, "inventory", "has 0 files"),
     ("dotfile_left", m_dotfile, "inventory", "dotfile"),
     ("non_canonical_name", m_bad_name, "inventory", "non-canonical"),
@@ -527,10 +596,37 @@ def main():
     sch = schema_of("particles_pu0")
     t = pa.table({f.name: pa.array([[] for _ in range(1)] if f.name != "event_id" else [0], type=f.type) for f in sch},
                  schema=sch)
-    pq.write_table(t, pc0 / f"{PREFIX}.truth.particles.events0-0.parquet")
-    r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
+    pq.write_table(t, pc0 / shard_name(PREFIX, "particles", 0, 0))
+    # a carried parent shard has no v23 footer: accepted as carried, refused as a produced object
+    r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"}, carried=("particles",))
     record("pu0_particles_contract", "schema", "pass", r.to_dict(), r.passed and r.examined == 1)
-    pq.write_table(t.drop(["endpoint_pz"]), pc0 / f"{PREFIX}.truth.particles.events0-0.parquet")
+    r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
+    record("pu0_particles_produced_without_footer", "schema", "fail", r.to_dict(),
+           not r.passed and any("footer metadata" in d for d in r.details))
+    # carried links must follow the release naming rule: the unpadded v22-style name under the release prefix fails
+    cdir = work / "mut" / "pu0_particles_carried_names" / "cand" / "parquet" / "truth" / "particles"
+    cdir.mkdir(parents=True)
+    for nm, expect in ((shard_name(PREFIX, "particles", 0, 0), True), (f"{PREFIX}.truth.particles.events0-0.parquet", False)):
+        for old in cdir.glob("*.parquet"):
+            old.unlink()
+        pq.write_table(t, cdir / nm)
+        r = checks.inventory(cdir.parents[2], ["particles"], 0, 0, 1, PREFIX, {"particles": {"prefix": PREFIX, "windows": [(0, 0)]}})
+        record("pu0_particles_carried_padded_name" if expect else "pu0_particles_carried_unpadded_name", "inventory",
+               "pass" if expect else "fail", r.to_dict(), r.passed == expect)
+    # the footer exception is one named table: another carried object without the footer keys fails
+    odir = work / "mut" / "carried_other_object" / "cand" / "parquet" / "reco" / "pfos"
+    odir.mkdir(parents=True)
+    pt = pa.table({f.name: pa.array([[]] if f.name != "event_id" else [0], type=f.type) for f in schema_of("pfos")},
+                  schema=schema_of("pfos"))
+    pq.write_table(pt, odir / shard_name(PREFIX, "pfos", 0, 0))
+    r = checks.schema(odir.parents[2], ["pfos"], CONTRACT_DIR, carried=("pfos",))
+    record("carried_object_not_exempt_needs_footer", "schema", "fail", r.to_dict(),
+           not r.passed and any("footer metadata" in d for d in r.details))
+    t = t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": "truth/particles"})
+    pq.write_table(t, pc0 / shard_name(PREFIX, "particles", 0, 0))
+    r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
+    record("pu0_particles_produced_with_footer", "schema", "pass", r.to_dict(), r.passed and r.examined == 1)
+    pq.write_table(t.drop(["endpoint_pz"]), pc0 / shard_name(PREFIX, "particles", 0, 0))
     r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
     record("pu0_particles_missing_field", "schema", "fail", r.to_dict(), not r.passed)
 
@@ -550,6 +646,43 @@ def main():
             fn(mn)
         r = checks.identity(native, mn, ["tracker_hits", "particles", "truth_tracks"])
         record(name, "identity", expect, r.to_dict(), r.passed == expect)
+
+    # identity against v22 (Daniel 2026-12-06, 5a): the reference holds the v22 detector codes (6, 7, 8 for the
+    # pixel volumes, 255 for strips), the candidate the Release 1 codes; only the named column may differ, by that rule
+    v22 = work / "mut" / "identity_v22_ref" / "native"
+    shutil.copytree(native, v22)
+    v22_code = {16: 6, 17: 7, 18: 8}
+
+    def to_v22(t):
+        vols = t.column("volume_id").to_pylist()
+        return t.set_column(t.schema.get_field_index("detector"), t.schema.field("detector"),
+                            pa.array([[v22_code[v] for v in ev] for ev in vols], type=t.schema.field("detector").type))
+    for obj in ("tracker_hits", "tracker_simhits"):
+        nat_rewrite(v22, obj, to_v22)
+    trk = ["tracker_hits", "tracker_simhits", "particles"]
+    for name, fn, recoded, expect in [
+            ("identity_v22_detector_named", None, checks.V23_RECODED_VS_V22, True),
+            ("identity_v22_detector_not_named", None, None, False),
+            ("identity_v22_detector_named_one_table_only", None, {"tracker_hits": ("detector",)}, False),
+            ("identity_v22_candidate_keeps_v22_code", lambda n: nat_rewrite(n, "tracker_hits", to_v22),
+             checks.V23_RECODED_VS_V22, False),
+            ("identity_v22_candidate_code_255", lambda n: nat_rewrite(n, "tracker_simhits", lambda t: set_cell(
+                t, "detector", 0, [255] + t.column("detector")[0].as_py()[1:])), checks.V23_RECODED_VS_V22, False),
+            ("identity_v22_other_column_differs", lambda n: nat_rewrite(n, "tracker_hits", lambda t: set_cell(
+                t, "loc0", 2, [v + 1e-3 for v in t.column("loc0")[2].as_py()])), checks.V23_RECODED_VS_V22, False),
+            ("identity_v22_volume_differs", lambda n: nat_rewrite(n, "tracker_simhits", lambda t: set_cell(
+                t, "volume_id", 0, [17] + t.column("volume_id")[0].as_py()[1:])), checks.V23_RECODED_VS_V22, False)]:
+        mn = work / "mut" / name / "native"
+        shutil.copytree(native, mn)
+        if fn:
+            fn(mn)
+        r = checks.identity(v22, mn, trk, recoded=recoded)
+        record(name, "identity", expect, r.to_dict(), r.passed == expect)
+    try:
+        checks.identity(v22, native, trk, recoded={"tracker_hits": ("loc0",)})
+        record("identity_recoded_column_without_rule", "identity", "raises", {}, False)
+    except ValueError as e:
+        record("identity_recoded_column_without_rule", "identity", "raises", {"exception": repr(e)}, True)
 
     # time units: simhit true_time scaled by c^2 instead of c; wrong run offset
     mc, mn = work / "mut" / "time_c2" / "cand", work / "mut" / "time_c2" / "native"
@@ -652,11 +785,15 @@ def main():
         d = work / "mut" / f"pandora_{name}"
         (d / "reco_parts").mkdir(parents=True)
         key = "EventHeader/EventHeader.eventNumber"
+        # mktree + extend: a TTree in every uproot version (from 5.7, f["events"] = data writes an RNTuple, which
+        # the readers under test do not open as a tree)
         with uproot.recreate(d / "sim_with_tracks.root") as f:
-            f["events"] = {key: ak.Array([[n] for n in src])}
+            f.mktree("events", {key: "var * int64"})
+            f["events"].extend({key: ak.Array([[n] for n in src])})
         for i, evs in enumerate(parts):
             with uproot.recreate(d / "reco_parts" / f"reco_part_{i:03d}.root") as f:
-                f["events"] = {key: ak.Array([[n] for n in evs])}
+                f.mktree("events", {key: "var * int64"})
+                f["events"].extend({key: ak.Array([[n] for n in evs])})
         if write_slices:
             (d / "pandora_slices.json").write_text(json.dumps({"slices": [
                 {"slice": i, "first_entry": a, "count": b, "rc": 0} for i, (a, b) in enumerate(slices)]}))

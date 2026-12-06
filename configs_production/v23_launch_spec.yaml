@@ -4,7 +4,11 @@
 # freeze requires clean):
 #   python scripts/production/v23_control.py freeze configs_production/v23_launch_spec.yaml \
 #       --authorization /global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_authorization.json \
+#       --authorization-sha256 <sha256 of that file, from the lead> \
+#       --reference-manifest <v23_manifest.py seal --kind reference> --input-manifest <... --kind inputs> \
 #       --out /global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_launch_record.json
+#   The authorization file is mode 0440 or stricter and is read once. freeze prints the record digest: every later
+#   command takes it as --launch-digest (or COLLIDERML_LAUNCH_DIGEST); dispatch passes it on to the workers.
 #   authorization: {"approved_sha": "<40 hex>", "authorized_by": "...", "date": "...",
 #                   "purpose": "production",          # or "dry_run": every check, nothing written
 #                   "launch_spec": {"path": "configs_production/v23_launch_spec.yaml", "sha256": "<sha256 of this file>"},
@@ -29,6 +33,7 @@ required_image_ids:            # freeze refuses an image tag that resolves to an
   localhost/colliderml/sw:pr-8-vtxlinks-20261121b: e2df4e398a0106266d2a18226208f237d25f3d4211dc8ff25b7f07663b0ecd97
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
   ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
+# Policy flags are literal true / false (0, null or "false" are refused).
 require_tracking_bound: true   # release inventory and the finalizer need the P5 result over the frozen sample
 require_tracking_release: true # r8: ... and the full-release P5 check (chunk_verify.py tracking-release, every released run)
 required_seed_settings:        # per campaign (Daniel 2026-11-29, PRODUCTION_PLAN_v5 section 2): PU0 sigmaScattering 7.5
@@ -46,6 +51,10 @@ tracking_p5_rule:              # the verifier's P5 rule per campaign; the releas
 tracking_reference:            # P5 reference populations; freeze hashes their per-run tables of the frozen sample
   full_pileup: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v22
   hard_scatter: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v22
+tracking_reference_runs:       # [first, last] run that HAS a reference (v22) per campaign: the paired full-release check
+                               # and the reference manifest cover the released runs in this range (and the sample)
+  full_pileup: [0, 1562]
+  hard_scatter: [0, 7]
 frozen_tracking_sample:        # P5 run lists (verify/chunk_verify.py FROZEN_TRACKING)
   full_pileup: [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950,
                 1000, 1050, 1100, 1150, 1200, 1250, 1300, 1350, 1400, 1450, 1500, 1550, 1562]
@@ -63,6 +72,9 @@ campaigns:
       reco_tables: configs_production/full_pileup/ttbar/v23/reco_tables_config.yaml
       package_parquet: configs_production/full_pileup/ttbar/v23/package_parquet_config.yaml
     parents: [edm4hep.root, generator_particles]
+    parent_sources:            # the intended terminal of each run's parent link ({run}); freeze refuses another target
+      edm4hep.root: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/runs/{run}/edm4hep.root
+      generator_particles: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v22/runs/{run}/generator_particles
     carried: []                # D8: truth/particles is produced (Release 1 rows completed), not carried
     truth_base:                # frozen with every shard's sha256; the packager's particles_completed reads it
       object: particles_completed
@@ -75,5 +87,8 @@ campaigns:
       reco_tables: configs_production/hard_scatter/ttbar/v23/reco_tables_config.yaml
       package_parquet: configs_production/hard_scatter/ttbar/v23/package_parquet_config.yaml
     parents: [edm4hep.root, generator_particles]
+    parent_sources:
+      edm4hep.root: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v1/runs/{run}/edm4hep.root
+      generator_particles: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v22/runs/{run}/generator_particles
     carried: [particles]
     verify: {particles_contract: particles_pu0}

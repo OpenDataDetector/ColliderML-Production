@@ -82,15 +82,18 @@ def main() -> int:
     ap.add_argument("--approved-sha", required=True)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--launch-record", help="frozen launch record: the release conditions are checked before the marker")
+    ap.add_argument("--launch-digest", help="the pinned digest of the launch record (printed by freeze; default "
+                                            "$COLLIDERML_LAUNCH_DIGEST); required for a production record")
     ap.add_argument("--campaign"); ap.add_argument("--verification-dir")
     ap.add_argument("--decision", action="append", default=[]); ap.add_argument("--jobs", type=int, default=16)
     a = ap.parse_args()
     c = yaml.safe_load(Path(a.config).read_text())
     base = (c.get("common") or {}).get("output_base_dir") or c["output_base_dir"]
     vdir = Path(base) / c["campaign"] / c["dataset"] / c["version"]
-    if (vdir / ".provenance_required").exists() and not a.launch_record:
-        print(f"{vdir} is a production version (.provenance_required): --launch-record is required, so the release "
-              "conditions are checked before the marker; refusing")
+    # r9 H7: a version under a production root is a production version with or without the staging marker
+    if ((vdir / ".provenance_required").exists() or rp.under_production_root(vdir)) and not a.launch_record:
+        print(f"{vdir} is a production version (.provenance_required or a production root): --launch-record is "
+              "required, so the release conditions are checked before the marker; refusing")
         return 1
     if a.launch_record and a.campaign != c["campaign"]:
         print(f"--campaign {a.campaign} is not the config's campaign {c['campaign']}; refusing")
@@ -134,7 +137,7 @@ def admitted_shas(a) -> list[str]:
     if not a.launch_record:
         return [a.approved_sha]
     import v23_control as vc
-    return [a.approved_sha] + list((vc.load_record(a.launch_record).get("accepted_shas") or {}).get("package_parquet", []))
+    return [a.approved_sha] + list((vc.load_record(a.launch_record, getattr(a, "launch_digest", None)).get("accepted_shas") or {}).get("package_parquet", []))
 
 
 def _check_and_write(a, c, vdir) -> int:
@@ -150,7 +153,8 @@ def _check_and_write(a, c, vdir) -> int:
         per_chunk[(s, e)] = set()
         for obj in objects:
             g, pub = layout(obj)
-            f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s}-{e}.parquet")
+            w = int(c.get("event_digits", 7))   # the packager's key and default (zero-padded shard names)
+            f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s:0{w}d}-{e:0{w}d}.parquet")
             per_chunk[(s, e)].add(f)
             expected_files.add(f)
     for i, (s, e) in enumerate(windows):
@@ -198,7 +202,8 @@ def _check_and_write(a, c, vdir) -> int:
         problems.append(f"{marker} already exists; it is never overwritten")
     if not problems and a.launch_record:
         import v23_control as vc
-        rec = vc.load_record(a.launch_record)
+        rec = vc.load_record(a.launch_record, a.launch_digest)
+        problems += vc.record_pin_problems(rec, a.launch_record, a.launch_digest)     # r9 H1
         if rec["approved_sha"] != a.approved_sha:
             problems.append(f"--approved-sha is not the launch record's {rec['approved_sha']}")
         # the running code is the record's (clean checkout at its SHA, env_setup, configs, verifier), as for every

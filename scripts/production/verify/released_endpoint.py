@@ -44,7 +44,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from vlib import FNAME, Result, object_dir
+from vlib import FNAME, Result, event_ids, object_dir
 
 PFO, CLU = "GaudiPandoraPFOs", "GaudiPandoraClusters"
 DIGI = [("digiECalBarrelCollection", "ecal", True), ("digiECalEndcapCollection", "ecal", False),
@@ -92,7 +92,7 @@ def stream_rows(paths, columns, window, batch_size=2):
     for p in paths:
         pf = pq.ParquetFile(p)
         for b in pf.iter_batches(batch_size=batch_size, columns=columns):
-            ev = b.column("event_id").to_numpy().astype(np.int64)
+            ev = event_ids(b.column("event_id"))     # r9 H12: stored integers only
             for i, e in enumerate(ev):
                 if prev is not None and e <= prev:
                     raise ValueError(f"{p.name}: event_id {e} after {prev} (not strictly ascending)")

@@ -42,6 +42,7 @@ seed_sigma_scattering: 5.0    # PU200 (Daniel 2026-11-29): 5 as in v22; 7.5 lost
 vertexing: true               # AMVF on the ambiguity-resolved tracks -> performance_vertexing.root -> reco/vertices
 vertexing_write_track_info: true
 vertexing_track_links: true      # vertex -> track_id and AMVF weight (VertexTrackLinkWriter, v23 sim image)
+output_tracker_surfaces: true    # tracker_surfaces.csv (frame, thickness, pitch per surface) for the packaged hit angles
 digitization_seed_replay_required: true
 digitization_seed_replay:     # D2: the seed string each run had in the version v23 replaces
   - {runs: [0, 15], seed_string: "ttbar_v20_run{run}"}
@@ -74,5 +75,6 @@ provenance:                   # per-run record, scripts/cli/run_provenance.py (v
   outputs: [digi_provenance.json, timing.csv, sim_with_tracks.root, measurements.root, particles.root,
             tracksummary_ambi.root, tracksummary_truth.root, performance_vertexing.root,
             'tracker_hits/*.parquet', 'tracker_simhits/*.parquet', 'particles/*.parquet',
-            'tracks/*.parquet', 'truth_tracks/*.parquet', vertex_track_links.csv]
+            'tracks/*.parquet', 'truth_tracks/*.parquet', vertex_track_links.csv,
+            tracker_surfaces.csv]
   container_json: digi_provenance.json   # field and seed read-back written inside the container
