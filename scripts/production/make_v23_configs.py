@@ -222,6 +222,8 @@ def build(src, dst, kind, base):
             "vertex_links: true             # reco/vertices track_ids, track_weights, truth_interaction(_dz)\n"
             "drop_columns:                  # P-D3: no time measurement in the geometric digitisation\n"
             "  tracker_hits: [time, var_time]   # true times: truth/tracker_simhits true_time\n"
+            "  pfos: [goodness_of_pid]          # D15 (Daniel 2026-12-06): Pandora sets no such quantity (0 in v22);\n"
+            "                                   # per-run tables written before that date still hold the column\n"
             "shared_hits_from_hit_ids: true # n_shared_hits recomputed per event from hit_ids (ACTS leaves it 0)\n"
             "tracker_detector_codes: true   # Daniel 2026-12-06 (5a): Release 1 detector code per tracker volume (0-8)\n"
             "fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time\n"

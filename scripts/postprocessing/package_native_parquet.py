@@ -735,7 +735,8 @@ def package_chunk(
             notes = dict(tt.COLUMN_NOTES.get(published_name, {}))
             if hit_angles and obj == "tracker_hits":
                 notes.update(ha.COLUMN_NOTES)
-            return tt.table_metadata(schema, group, published_name, schema_version, notes)
+            return tt.table_metadata(schema, group, published_name, schema_version, notes,
+                                     tt.DROPPED_COLUMNS.get(published_name))
 
         writer: pq.ParquetWriter | None = None
         rows = 0

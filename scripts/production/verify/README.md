@@ -49,4 +49,8 @@ not all 0), mandatory in the chunk coverage when a tracker table is among the ob
 `recoded=checks.V23_RECODED_VS_V22` for the comparison of v23 native tables with v22: the `detector` column of
 tracker_hits and tracker_simhits is named, and checked on both sides (v22 codes in the reference, Release 1
 codes in the candidate), every other column must be identical. Contracts regenerated (notes, `schema_version`).
-Self-test: 211 cases pass.
+D15 (2026-12-06): `pfos.goodness_of_pid` is dropped (Pandora sets no such quantity; 0 for every PFO in v22). The
+pfos contract no longer has the field and names it under `dropped_columns`; `schema` fails a shard that holds it or
+whose footer key `dropped_columns` does not name it; `identity` takes `dropped=checks.V23_DROPPED_VS_V22` (the column
+must be absent from the candidate and 0 in the reference); the released endpoint fails if the source goodnessOfPID
+is not 0. Self-test: 213 cases pass.

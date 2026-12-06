@@ -511,3 +511,76 @@ def test_finalize_expects_the_padded_names_when_the_config_says_so(tmp_path):
     unpadded = build(0)
     r = run(unpadded, 7)                       # v22-style names under a v23 config: refused
     assert r.returncode != 0 and not (unpadded / ".git_commit_success").exists()
+
+
+# ------------------------------------------------------------------------------------------------ D15
+def test_goodness_of_pid_is_not_written_and_the_drop_is_stated():
+    """Daniel 2026-12-06 (D15): pfos.goodness_of_pid is dropped (Pandora sets no such quantity, 0 in v22)."""
+    import contracts
+    from utils.parquet_schemas import PFOS_PARQUET_TYPES
+    assert "goodness_of_pid" not in PFOS_PARQUET_TYPES
+    assert "goodnessOfPID" not in (REPO / "scripts/postprocessing/convert_pfos.py").read_text().split('"""', 2)[2]
+    c = json.loads((REPO / "scripts/production/verify/contracts/pfos.json").read_text())
+    assert "goodness_of_pid" not in [f["name"] for f in c["fields"]]
+    assert list(c["dropped_columns"]) == ["goodness_of_pid"] and "Pandora sets no such quantity" in c["dropped_columns"]["goodness_of_pid"]
+    assert tt.DROPPED_COLUMNS == contracts.DROPPED_COLUMNS == {"pfos": c["dropped_columns"]}
+    for camp in ("hard_scatter", "full_pileup"):
+        cfg = yaml.safe_load(open(REPO / f"configs_production/{camp}/ttbar/v23/package_parquet_config.yaml"))
+        assert cfg["drop_columns"]["pfos"] == ["goodness_of_pid"]
+
+
+def _pfo_table(with_column, value=0.0):
+    cols = {"event_id": pa.array([0, 1], pa.uint32()), "pfo_id": pa.array([[0, 1], [0]], pa.list_(pa.uint32())),
+            "energy": pa.array([[1.0, 2.0], [3.0]], pa.list_(pa.float32()))}
+    if with_column:
+        cols["goodness_of_pid"] = pa.array([[0.0, value], [0.0]], pa.list_(pa.float32()))
+    return pa.table(cols)
+
+
+def test_footer_names_the_dropped_column_and_refuses_it_in_the_table():
+    out = tt.table_metadata(_pfo_table(False).schema, "reco", "pfos", tt.SCHEMA_VERSION, None, tt.DROPPED_COLUMNS["pfos"])
+    d = json.loads(out.metadata[b"dropped_columns"])
+    assert list(d) == ["goodness_of_pid"] and "0 for every PFO in v22" in d["goodness_of_pid"]
+    with pytest.raises(RuntimeError, match="still in the table"):
+        tt.table_metadata(_pfo_table(True).schema, "reco", "pfos", tt.SCHEMA_VERSION, None, tt.DROPPED_COLUMNS["pfos"])
+
+
+def test_package_chunk_drops_goodness_of_pid_from_older_run_tables(tmp_path):
+    run = tmp_path / "runs" / "0"
+    (run / "pfos").mkdir(parents=True)
+    pq.write_table(_pfo_table(True), run / "pfos" / "pfos_000000-000002.parquet")      # written before D15
+    kw = dict(start_event=0, end_event=1, start_run=0, start_local=0, end_run=0, end_local=1, run_dirs=[run],
+              run_size=2, objects=["pfos"], dataset_name_dot="c.d.v23", row_group_size=None, compression="snappy",
+              schema_version=tt.SCHEMA_VERSION)
+    with pytest.raises(RuntimeError, match="still in the table"):           # config without the drop: refused
+        pkg.package_chunk(out_base=tmp_path / "nodrop", **kw)
+    pkg.DROP_COLUMNS = {"pfos": ["goodness_of_pid"]}
+    try:
+        pkg.package_chunk(out_base=tmp_path / "parquet", **kw)
+    finally:
+        pkg.DROP_COLUMNS = {}
+    t = pq.read_table(tmp_path / "parquet" / "reco" / "pfos" / "c.d.v23.reco.pfos.events0000000-0000001.parquet")
+    assert t.column_names == ["event_id", "pfo_id", "energy"]
+    assert list(json.loads(t.schema.metadata[b"dropped_columns"])) == ["goodness_of_pid"]
+
+
+def test_identity_against_v22_names_the_dropped_column(tmp_path):
+    def native(name, table):
+        d = tmp_path / name / "pfos"
+        d.mkdir(parents=True)
+        pq.write_table(table, d / "pfos_000000-000002.parquet")
+        return tmp_path / name
+
+    v22, v23 = native("v22", _pfo_table(True)), native("v23", _pfo_table(False))
+    assert checks.V23_DROPPED_VS_V22 == {"pfos": ("goodness_of_pid",)}
+    r = checks.identity(v22, v23, ["pfos"], dropped=checks.V23_DROPPED_VS_V22)
+    assert r.passed and r.examined == 2 and r.thresholds["dropped"] == {"pfos": ["goodness_of_pid"]}
+    r = checks.identity(v22, v23, ["pfos"])                                  # not named: a missing column
+    assert not r.passed and "columns missing in candidate: ['goodness_of_pid']" in r.details[0]
+    r = checks.identity(v22, v22, ["pfos"], dropped=checks.V23_DROPPED_VS_V22)   # candidate still holds it
+    assert not r.passed and "present in the candidate" in r.details[0]
+    filled = native("v22_filled", _pfo_table(True, value=0.7))               # the reference held information
+    r = checks.identity(filled, v23, ["pfos"], dropped=checks.V23_DROPPED_VS_V22)
+    assert not r.passed and "holds information in the reference" in r.details[0]
+    with pytest.raises(ValueError, match="no drop rule"):                    # no blanket ignore
+        checks.identity(v22, v23, ["pfos"], dropped={"pfos": ("energy",)})

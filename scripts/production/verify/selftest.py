@@ -106,13 +106,13 @@ def event_payload(e):
     clus = {"cluster_id": [0], "energy": [1.5], "x": [1500.0], "y": [0.0], "z": [0.0],
             "cell_ids": [[1000 + e, 2000 + e]]}
     if e == SPARSE:
-        pfo = {k: [] for k in ("pfo_id", "pdg", "charge", "energy", "px", "py", "pz", "goodness_of_pid", "cluster_ids", "track_ids")}
+        pfo = {k: [] for k in ("pfo_id", "pdg", "charge", "energy", "px", "py", "pz", "cluster_ids", "track_ids")}
     else:
         pf = [(m, k) for k, m in enumerate(tmaj[:2])]
         pfo = {"pfo_id": [0, 1, 2], "pdg": [211, -211, 22], "charge": [1, -1, 0],
                "energy": [float(np.linalg.norm(mom[m])) for m, _ in pf] + [1.5],
                "px": [mom[m][0] for m, _ in pf] + [1.0], "py": [mom[m][1] for m, _ in pf] + [1.0],
-               "pz": [mom[m][2] for m, _ in pf] + [1.0], "goodness_of_pid": [0.0] * 3,
+               "pz": [mom[m][2] for m, _ in pf] + [1.0],
                "cluster_ids": [[], [], [0]], "track_ids": [[k] for _, k in pf] + [[]]}
     if e == SPARSE:
         vtx = {k: [] for k in ("vertex_id", "x", "y", "z", "cov_xx", "cov_xy", "cov_xz", "cov_yy", "cov_yz", "cov_zz",
@@ -164,7 +164,10 @@ def build_clean(cand: Path, native: Path):
             b = min(a + CHUNK, NEV) - 1
             t = make_table(obj, [(e, payloads[e][obj]) for e in range(a, b + 1)])
             # footer as the v23 packager writes it (schema_version and table), zero-padded name
-            t = t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": f"{GROUP[obj]}/{obj}"})
+            meta = {"schema_version": contracts.SCHEMA_VERSION, "table": f"{GROUP[obj]}/{obj}"}
+            if obj in contracts.DROPPED_COLUMNS:
+                meta["dropped_columns"] = json.dumps(contracts.DROPPED_COLUMNS[obj])
+            t = t.replace_schema_metadata(meta)
             pq.write_table(t, d / shard_name(PREFIX, obj, a, b))
     # native run (run 0, run_size NEV): native time units (mm) for the time columns
     for obj in ("particles", "tracker_simhits", "tracker_hits", "tracks", "truth_tracks"):
@@ -371,6 +374,15 @@ def m_other_schema_version(c):
     rewrite(c, "pfos", 0, lambda t: t.replace_schema_metadata({"schema_version": "colliderml-release2-v22", "table": "reco/pfos"}))
 
 
+def m_goodness_of_pid_back(c):      # the v22 column reappears
+    rewrite(c, "pfos", 0, lambda t: t.append_column("goodness_of_pid", pa.array(
+        [[0.0] * len(x) for x in t.column("pfo_id").to_pylist()], pa.list_(pa.float32()))))
+
+
+def m_dropped_not_named(c):
+    rewrite(c, "pfos", 0, lambda t: t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": "reco/pfos"}))
+
+
 def m_wrong_table_key(c):
     rewrite(c, "tracks", 0, lambda t: t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION,
                                                                  "table": "reco/truth_tracks"}))
@@ -417,6 +429,8 @@ MUTATIONS = [  # name, function, check that must fail, substring that must appea
     ("footer_without_schema_version", m_no_schema_version, "schema", "footer metadata"),
     ("footer_other_schema_version", m_other_schema_version, "schema", "footer metadata"),
     ("footer_wrong_table", m_wrong_table_key, "schema", "footer metadata"),
+    ("dropped_goodness_of_pid_present", m_goodness_of_pid_back, "schema", "extra goodness_of_pid"),
+    ("dropped_column_not_named_in_footer", m_dropped_not_named, "schema", "dropped_columns"),
     ("strip_detector_255", m_strip_code_255, "tracker_columns", "not the Release 1 code"),
     ("pixel_detector_v22_code", m_v22_pixel_code, "tracker_columns", "not the Release 1 code"),
     ("hit_index_all_unset", m_hit_index_unset, "tracker_columns", "65535"),

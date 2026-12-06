@@ -108,7 +108,6 @@ CONTRACTS = {
     "pfos": [EV] + [fld(n, t, u, note) for n, t, u, note in [
         ("pfo_id", L(U32), "", "0..N-1"), ("pdg", L(I32), "", ""), ("charge", L(I8), "", ""), ("energy", L(F), "GeV", ""),
         ("px", L(F), "GeV", ""), ("py", L(F), "GeV", ""), ("pz", L(F), "GeV", ""),
-        ("goodness_of_pid", L(F), "", "not filled by k4GaudiPandora (0)"),
         ("cluster_ids", LL(U32), "", "indices into calo_clusters"), ("track_ids", LL(U32), "", "indices = tracks.track_id")]],
     "generator_particles": [EV] + [fld(n, t, u) for n, t, u in [
         ("particle_id", L(U64), ""), ("interaction", L(U16), ""), ("pdg_id", L(I64), ""), ("generator_status", L(I32), ""),
@@ -131,6 +130,11 @@ CONTRACTS["particles_pu0"] = _P18 + [fld(n, t, u) for n, t, u in [
     ("endpoint_z", L(F), "mm"), ("endpoint_px", L(F), "GeV"), ("endpoint_py", L(F), "GeV"), ("endpoint_pz", L(F), "GeV")]]
 
 
+# Columns of v22 that v23 does not publish (footer key dropped_columns of the table; checked by `schema`).
+DROPPED_COLUMNS = {
+    "pfos": {"goodness_of_pid": "dropped in v23 (Daniel 2026-12-06, D15): Pandora sets no such quantity; k4GaudiPandora never fills the edm4hep goodnessOfPID field, and the column was 0 for every PFO in v22."},
+}
+
 # Contracts of tables that v23 does not write itself.
 CARRIED_NOTE = {
     "particles_pu0": "PU0 truth/particles is carried: each v23 shard is a link, under the v23 name with the "
@@ -148,6 +152,8 @@ def write(out_dir: Path):
         doc = {"object": name, "status": "draft", "schema_version": SCHEMA_VERSION}
         if name in CARRIED_NOTE:
             doc["carried"] = CARRIED_NOTE[name]
+        if name in DROPPED_COLUMNS:
+            doc["dropped_columns"] = DROPPED_COLUMNS[name]
         doc["fields"] = fields
         p.write_text(json.dumps(doc, indent=1) + "\n")
         man[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()

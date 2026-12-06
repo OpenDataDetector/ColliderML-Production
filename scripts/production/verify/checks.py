@@ -153,6 +153,14 @@ def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Resu
                 r.fail(f"{obj}: contract {cpath.name} has no schema_version")
             elif any(meta.get(k) != v for k, v in want_meta.items()):
                 r.fail(f"{obj}: {f.name}: footer metadata {({k: meta.get(k) for k in want_meta})} != {want_meta}")
+            elif cdoc.get("dropped_columns") is not None:
+                # a dropped column is absent from the fields (checked above) and named in the footer
+                try:
+                    got_dropped = sorted(json.loads(meta.get("dropped_columns", "null")) or {})
+                except ValueError:
+                    got_dropped = None
+                if got_dropped != sorted(cdoc["dropped_columns"]):
+                    r.fail(f"{obj}: {f.name}: footer dropped_columns {got_dropped} != {sorted(cdoc['dropped_columns'])}")
     return r
 
 
@@ -546,15 +554,35 @@ def _recoded_detector_ok(ref_row: dict, cand_row: dict) -> bool:
 
 _RECODE_RULES = {"detector": _recoded_detector_ok}
 
+# Columns of v22 that v23 does not hold, named one by one (Daniel 2026-12-06, D15). Such a column is not skipped:
+# it must be absent from the candidate and satisfy its rule in the reference (goodness_of_pid: 0 for every PFO,
+# so nothing is lost). A reference column missing in the candidate and not named here fails as before.
+V23_DROPPED_VS_V22 = {"pfos": ("goodness_of_pid",)}
 
-def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None) -> Result:
+
+def _all_zero(v) -> bool:
+    return isinstance(v, list) and all(type(x) is float and x == 0.0 for x in v)
+
+
+_DROP_RULES = {"goodness_of_pid": _all_zero}
+
+
+def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None, dropped=None) -> Result:
     """Native tables of two run dirs identical per event: every reference column present, same events,
     values and null masks equal. Unit = (object, event).
     recoded {object: (column, ...)} names the columns expected to differ by a known rule (V23_RECODED_VS_V22 for
-    v23 against v22); they are checked against that rule on both sides. A named column without a rule is an
-    error; there is no way to skip a column."""
+    v23 against v22); they are checked against that rule on both sides.
+    dropped {object: (column, ...)} names the reference columns the candidate must NOT hold (V23_DROPPED_VS_V22);
+    the reference values are checked against the column's rule. A named column without a rule is an error;
+    there is no way to skip a column."""
     recoded = {o: tuple(c) for o, c in (recoded or {}).items()}
-    r = Result("identity", thresholds={"recoded": {o: list(c) for o, c in recoded.items()}})
+    dropped = {o: tuple(c) for o, c in (dropped or {}).items()}
+    r = Result("identity", thresholds={"recoded": {o: list(c) for o, c in recoded.items()},
+                                       "dropped": {o: list(c) for o, c in dropped.items()}})
+    for o, cols in dropped.items():
+        for c in cols:
+            if c not in _DROP_RULES:
+                raise ValueError(f"identity: no drop rule for column {o}.{c}")
     for o, cols in recoded.items():
         for c in cols:
             if c not in _RECODE_RULES:
@@ -566,9 +594,15 @@ def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None) -> Result:
         evs = sorted(ia)
         if n_events is not None:
             evs = [e for e in evs if e < n_events]
-        missing_cols = [c for c in a.column_names if c not in b.column_names]
+        drop = dropped.get(obj, ())
+        missing_cols = [c for c in a.column_names if c not in b.column_names and c not in drop]
         if missing_cols:
             r.fail(f"{obj}: columns missing in candidate: {missing_cols}")
+        for c in drop:
+            if c in b.column_names:
+                r.fail(f"{obj}: dropped column {c} is present in the candidate")
+            if c not in a.column_names:
+                r.fail(f"{obj}: dropped column {c} is not in the reference")
         extra_ev = [e for e in ib if (n_events is None or e < n_events) and e not in ia]
         if extra_ev:
             r.fail(f"{obj}: extra events in candidate {extra_ev[:5]}")
@@ -579,6 +613,11 @@ def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None) -> Result:
                 continue
             r.examined += 1
             for c in a.column_names:
+                if c in drop:
+                    if not _DROP_RULES[c](a.column(c)[ia[e]].as_py()):
+                        r.fail(f"{obj} event {e}: dropped column {c} holds information in the reference")
+                        break
+                    continue
                 if c not in b.column_names:
                     continue
                 if c in recoded.get(obj, ()):

@@ -125,22 +125,34 @@ COLUMN_NOTES: dict[str, dict[str, str]] = {
         "contrib_energies": "GeV. Geant4 deposit of each contributing particle in the cell (SimCalorimeterHit "
                             "contributions summed per particle), parallel to contrib_particle_ids. Not MeV.",
     },
+}
+
+# Columns of earlier versions that v23 does not publish, with the reason; written to the footer key
+# dropped_columns (JSON {column: reason}) of the table and to the verifier contract.
+DROPPED_COLUMNS: dict[str, dict[str, str]] = {
     "pfos": {
-        "goodness_of_pid": "0 for every PFO: Pandora and k4GaudiPandora do not set the edm4hep goodnessOfPID field.",
+        "goodness_of_pid": "dropped in v23 (Daniel 2026-12-06, D15): Pandora sets no such quantity; k4GaudiPandora never fills the edm4hep goodnessOfPID field, and the column was 0 for every PFO in v22.",
     },
 }
 
 
 def table_metadata(schema: pa.Schema, group: str, name: str, schema_version: str,
-                   notes: dict[str, str] | None = None) -> pa.Schema:
-    """`schema` with the footer keys schema_version, table (<group>/<name>) and, when there are notes,
-    column_notes (JSON {column: text}); metadata already present is kept, a different existing value of
-    one of the three keys is an error."""
+                   notes: dict[str, str] | None = None, dropped: dict[str, str] | None = None) -> pa.Schema:
+    """`schema` with the footer keys schema_version, table (<group>/<name>), column_notes (JSON {column: text},
+    when there are notes) and dropped_columns (JSON {column: reason}, when `dropped` is given; a dropped column
+    still present in the schema is an error); metadata already present is kept, a different existing value of
+    one of these keys is an error."""
     meta = dict(schema.metadata or {})
     new = {b"schema_version": schema_version.encode(), b"table": f"{group}/{name}".encode()}
     notes = {c: t for c, t in (notes or {}).items() if c in schema.names}
     if notes:
         new[b"column_notes"] = json.dumps(notes, sort_keys=True).encode()
+    if dropped:
+        still = sorted(c for c in dropped if c in schema.names)
+        if still:
+            raise RuntimeError(f"{group}/{name}: dropped column(s) {still} are still in the table "
+                               "(set drop_columns in the package config)")
+        new[b"dropped_columns"] = json.dumps(dropped, sort_keys=True).encode()
     for k, v in new.items():
         if k in meta and meta[k] != v:
             raise RuntimeError(f"{group}/{name}: footer key {k.decode()} already set to {meta[k]!r}")

@@ -5,7 +5,8 @@ Convert Pandora particle-flow output (PFOs + clusters) to Parquet.
 Reads GaudiPandoraPFOs / GaudiPandoraClusters from the k4ODD Pandora reco EDM4hep file and
 writes two event-level Parquet tables:
 
-  pfos.parquet          (PFOS_PARQUET_TYPES)         kinematics, PDG, charge,
+  pfos.parquet          (PFOS_PARQUET_TYPES)         kinematics, PDG, charge (no goodness_of_pid since
+                                                     2026-12-06: k4GaudiPandora never sets goodnessOfPID),
                                                      cluster_ids -> clusters table,
                                                      track_ids   -> tracks table (= ActsTracks order)
   calo_clusters.parquet (CALO_CLUSTERS_PARQUET_TYPES) energy, position,
@@ -47,7 +48,6 @@ def branches():
     out = [
         f"{PFO}/{PFO}.PDG", f"{PFO}/{PFO}.charge", f"{PFO}/{PFO}.energy",
         f"{PFO}/{PFO}.momentum.x", f"{PFO}/{PFO}.momentum.y", f"{PFO}/{PFO}.momentum.z",
-        f"{PFO}/{PFO}.goodnessOfPID",
         f"{PFO}/{PFO}.clusters_begin", f"{PFO}/{PFO}.clusters_end",
         f"{PFO}/{PFO}.tracks_begin", f"{PFO}/{PFO}.tracks_end",
         f"_{PFO}_clusters/_{PFO}_clusters.index",
@@ -131,7 +131,6 @@ def process_chunk(tree, entry_start, entry_stop, coll_ids_cache):
             "px": g(PFO, "momentum.x").astype(np.float32),
             "py": g(PFO, "momentum.y").astype(np.float32),
             "pz": g(PFO, "momentum.z").astype(np.float32),
-            "goodness_of_pid": g(PFO, "goodnessOfPID").astype(np.float32),
             "cluster_ids": nested([rel_clu[b:e].astype(np.uint32) for b, e in zip(cb, ce)]),
             "track_ids": nested([rel_trk[b:e].astype(np.uint32) for b, e in zip(tb, te)]),
         })
