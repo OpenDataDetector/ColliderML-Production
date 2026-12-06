@@ -58,14 +58,10 @@ ANGLE = ("abs", 2e-6)
 # every column not named here is exact
 BOUNDS = {
     "calo_cells": {"energy": REL12, "time": ABS_NS, "contrib_energies": REL12},
-    "tracker_hits": {"var_loc0": REL12, "var_loc1": REL12, "sum_activation": REL12,
-                     "local_eta": ANGLE, "local_phi": ANGLE, "global_eta": ANGLE, "global_phi": ANGLE,
+    "tracker_hits": {"local_eta": ANGLE, "local_phi": ANGLE, "global_eta": ANGLE, "global_phi": ANGLE,
                      "eta_angle": ANGLE, "phi_angle": ANGLE},
     "tracker_simhits": {"true_x": ABS_MM, "true_y": ABS_MM, "true_z": ABS_MM, "true_time": ABS_NS,
                         "tpx": REL16, "tpy": REL16, "tpz": REL16, "tE": REL16, "dE": REL12},
-    "particles": {"vx": ABS_MM, "vy": ABS_MM, "vz": ABS_MM, "time": ABS_NS, "perigee_d0": ABS_MM,
-                  "perigee_z0": ABS_MM, "endpoint_x": ABS_MM, "endpoint_y": ABS_MM, "endpoint_z": ABS_MM,
-                  "endpoint_px": REL16, "endpoint_py": REL16, "endpoint_pz": REL16},
 }
 # (block, object, quantity, column or None for the row count)
 PHYSICS = [

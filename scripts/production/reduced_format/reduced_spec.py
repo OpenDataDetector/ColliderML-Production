@@ -38,19 +38,13 @@ _TRACKS = ([(c, P) for c in ("d0", "z0", "phi", "theta", "qop", "majority_partic
                             "hit_outlier")] + [(c, P) for c in _COV]
            + [(c, P) for c in ("chi2", "ndf", "n_measurements", "n_outliers", "n_holes", "n_shared_hits")])
 
-# Lossy steps of reduced.1. Every entry is a float32 column of one of the four large tables; the bound is
-# stated in SPEC.md with its reason. Columns that feed a prediction (px, py, pz, mass, loc0, loc1) are never
-# rounded.
+# Lossy steps of reduced.1: float32 columns of the calorimeter cells and of the tracker simhits only. The bound
+# of each is stated in SPEC.md. reco/tracker_hits, truth/particles and the six small tables keep every float.
 ROUNDING = {
     "calo_cells": {"energy": ("round_rel", 12), "time": ("round_abs", -11), "contrib_energies": ("round_rel", 12)},
-    "tracker_hits": {"var_loc0": ("round_rel", 12), "var_loc1": ("round_rel", 12), "sum_activation": ("round_rel", 12)},
     "tracker_simhits": {"true_x": ("round_abs", -13), "true_y": ("round_abs", -13), "true_z": ("round_abs", -13),
                         "true_time": ("round_abs", -11), "tpx": ("round_rel", 16), "tpy": ("round_rel", 16),
                         "tpz": ("round_rel", 16), "tE": ("round_rel", 16), "dE": ("round_rel", 12)},
-    "particles": {"vx": ("round_abs", -13), "vy": ("round_abs", -13), "vz": ("round_abs", -13),
-                  "time": ("round_abs", -11), "perigee_d0": ("round_abs", -13), "perigee_z0": ("round_abs", -13),
-                  "endpoint_x": ("round_abs", -13), "endpoint_y": ("round_abs", -13), "endpoint_z": ("round_abs", -13),
-                  "endpoint_px": ("round_rel", 16), "endpoint_py": ("round_rel", 16), "endpoint_pz": ("round_rel", 16)},
 }
 
 _BASE = {

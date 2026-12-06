@@ -20,8 +20,8 @@ Status: proposal for the v23 freeze. A change of any rule below needs a new suff
 shards. One reduced shard per standard shard and chunk window. The file name of a reduced shard is never the
 name of a standard shard.
 
-Parquet settings: zstd level 9, one row group per `batch_events` events (PU0 100, PU200 10), byte-stream-split
-pages for float columns, dictionary pages for the others, no column statistics. One row per event, as in the
+Parquet settings: zstd level 9, byte-stream-split pages for float columns, dictionary pages for the others, no
+column statistics. One row group holds `batch_events` events: 100 in PU0, 10 in PU200. One row per event, as in the
 standard tables.
 
 Footer keys:
@@ -115,21 +115,20 @@ detector description:
 
 - tracker: 18,824 sensitive surfaces of the ACTS tracking geometry (`simulation/utils/tracker_surfaces.py`):
   key `volume_id << 48 | layer_id << 32 | surface_id`, centre, local axes u and v, thickness, pitch0, pitch1.
-- calorimeter: 4,032 sensitive volumes of the DD4hep description: key (low 32 bits of the cell id), origin and the
-  two grid steps from `DDRec::CellIDPositionConverter` at grid indices (0, 0), (1, 0), (0, 1), detector code.
+- calorimeter: 4,032 sensitive volumes of the DD4hep description. Per volume: the key (low half of the cell id),
+  the detector code, and the origin and two grid steps read from `DDRec::CellIDPositionConverter` at three cells.
 
 The identity of a lookup is its content digest: sha256 over the arrays in a fixed order
 (`geometry.content_digest`). The digest is in the footer of every table that uses a geometry prediction
-(`calo_cells`, `tracker_hits`), in the packaging config, and in `odd_geometry_lut.npz.sha256`. The decoder
-refuses a lookup with another digest. `build_geometry_lut.py --check FILE` regenerates and compares.
+(`calo_cells`, `tracker_hits`), in the packaging config, and in `odd_geometry_lut.npz.sha256`. Decoding with a
+lookup of another digest is an error. `build_geometry_lut.py --check FILE` regenerates and compares.
 
 Current digest: `e683ff4bee758a340736d571115416f24014c9ba126a5f5b7d6dca7d5ebc283f`.
 
 ## 6. Columns
 
 Every column not named here is `plain`: stored unchanged, decoded bit for bit. That covers every id, link,
-count, index, category and flag of all ten tables, and every float of `tracks`, `truth_tracks`, `vertices`,
-`pfos`, `calo_clusters` and `generator_particles`.
+count, index, category and flag of all ten tables, and every float outside the lossy table below.
 
 Exact, stored in another form:
 
@@ -143,22 +142,20 @@ Exact, stored in another form:
 
 Lossy, with the bound the verifier enforces on every value of every chunk:
 
-| table | columns | codec | bound | reason for the bound |
-|---|---|---|---|---|
-| calo_cells | energy, contrib_energies | round_rel 12 | 1.22e-4 relative | calorimeter resolution is percent level |
-| calo_cells | time | round_abs -11 | 0.24 ps | |
-| tracker_hits | var_loc0, var_loc1, sum_activation | round_rel 12 | 1.22e-4 relative | a variance and a charge sum |
-| tracker_hits | the six angle columns | residual | 2e-6 absolute | platform arithmetic, section 4 |
-| tracker_simhits | true_x, true_y, true_z | round_abs -13 | 0.061 um | float32 spacing is 0.06 um at 0.5 to 1 m |
-| tracker_simhits | true_time | round_abs -11 | 0.24 ps | |
-| tracker_simhits | tpx, tpy, tpz, tE | round_rel 16 | 7.6e-6 relative | |
-| tracker_simhits | dE | round_rel 12 | 1.22e-4 relative | |
-| particles | vx, vy, vz, perigee_d0, perigee_z0, endpoint_x, endpoint_y, endpoint_z | round_abs -13 | 0.061 um | |
-| particles | time | round_abs -11 | 0.24 ps | |
-| particles | endpoint_px, endpoint_py, endpoint_pz | round_rel 16 | 7.6e-6 relative | |
+| table | columns | codec | bound |
+|---|---|---|---|
+| calo_cells | energy, contrib_energies | round_rel 12 | 1.22e-4 relative |
+| calo_cells | time | round_abs -11 | 0.24 ps |
+| tracker_simhits | true_x, true_y, true_z | round_abs -13 | 0.061 um |
+| tracker_simhits | true_time | round_abs -11 | 0.24 ps |
+| tracker_simhits | tpx, tpy, tpz, tE | round_rel 16 | 7.6e-6 relative |
+| tracker_simhits | dE | round_rel 12 | 1.22e-4 relative |
+| tracker_hits | the six angle columns | residual | 2e-6 absolute (other platforms only, section 4) |
 
-Never rounded: the columns a prediction reads (px, py, pz, mass, loc0, loc1), and every float of the six small
-tables.
+The calorimeter bound is two orders of magnitude below a percent-level energy resolution. The simhit position
+bound is the float32 spacing at a radius of 0.5 to 1 m.
+
+Never rounded: every float of `tracker_hits`, `particles` and the six small tables.
 
 ## 7. Conversion and decoding
 
