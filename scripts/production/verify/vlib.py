@@ -94,17 +94,32 @@ def read_object(cand: Path, obj: str, columns=None) -> pa.Table:
     return pa.concat_tables([read(f, columns) for f in fs])
 
 
+def event_ids(column) -> np.ndarray:
+    """The event ids of a column as int64, exactly as stored (r9 H12): the column must have an integer type and no
+    nulls. A float, string or null id raises ValueError before any cast, so -0.5 can never become event 0."""
+    typ = column.type
+    if not pa.types.is_integer(typ):
+        raise ValueError(f"event_id has type {typ}, not an integer type")
+    if column.null_count:
+        raise ValueError(f"event_id has {column.null_count} null value(s)")
+    ev = column.to_numpy()
+    if pa.types.is_unsigned_integer(typ) and len(ev) and int(ev.max()) > np.iinfo(np.int64).max:
+        raise ValueError("event_id beyond the int64 range")
+    return ev.astype(np.int64)
+
+
 def by_event(table: pa.Table) -> dict[int, int]:
-    """event_id -> row index; raises on duplicates."""
-    ev = table.column("event_id").to_numpy().astype(np.int64)
+    """event_id -> row index; raises on duplicates and on ids that are not stored as integers."""
+    ev = event_ids(table.column("event_id"))
     if len(np.unique(ev)) != len(ev):
         raise ValueError("duplicated event_id")
     return {int(e): i for i, e in enumerate(ev)}
 
 
 def index_events(table: pa.Table):
-    """(event_id -> first row index, sorted list of duplicated event ids); never raises."""
-    ev = table.column("event_id").to_numpy().astype(np.int64)
+    """(event_id -> first row index, sorted list of duplicated event ids); raises only on ids that are not stored
+    as integers (event_ids)."""
+    ev = event_ids(table.column("event_id"))
     idx, dups = {}, set()
     for i, e in enumerate(ev.tolist()):
         if e in idx:
