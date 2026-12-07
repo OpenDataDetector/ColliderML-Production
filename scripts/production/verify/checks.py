@@ -122,7 +122,7 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
 _CONTRACT_STEM = re.compile(r"[A-Za-z0-9_]+")
 
 
-def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Result:
+def schema(cand, objects, contract_dir, contract_names=None) -> Result:
     """Footer of every shard equal to the frozen contract: names, order, types, nullability, and the footer keys
     schema_version (the contract's) and table (<group>/<object>).
     contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200), a bare name.

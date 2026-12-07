@@ -151,8 +151,7 @@ def _check_and_write(a, c, vdir) -> int:
         per_chunk[(s, e)] = set()
         for obj in objects:
             g, pub = layout(obj)
-            w = int(c.get("event_digits", 7))   # the packager's key and default (zero-padded shard names)
-            f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s:0{w}d}-{e:0{w}d}.parquet")
+            f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s:07d}-{e:07d}.parquet")
             per_chunk[(s, e)].add(f)
             expected_files.add(f)
     for i, (s, e) in enumerate(windows):

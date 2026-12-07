@@ -339,7 +339,7 @@ def test_names_above_999999_sort_by_event_range_and_are_parsed():
 
 
 # ------------------------------------------------------------------------------------------------ finalize
-def test_finalize_expects_the_padded_names_when_the_config_says_so(tmp_path):
+def test_finalize_expects_the_padded_names(tmp_path):
     tool = REPO / "scripts" / "production" / "finalize_version.py"
     sha = "a" * 40
     cfg = tmp_path / "package_parquet_config.yaml"
@@ -358,19 +358,17 @@ def test_finalize_expects_the_padded_names_when_the_config_says_so(tmp_path):
                 {"status": "complete", "return_code": 0, "git": {"sha": sha}, "container_record": man}))
         return v
 
-    def run(v, digits):
+    def run(v):
         c = {"campaign": "c", "dataset": "d", "version": "v23", "release_events": 150, "chunk_size": 100,
              "objects": ["tracks"], "common": {"output_base_dir": str(v.parents[2])}}
-        if digits is not None:
-            c["event_digits"] = digits
         cfg.write_text(yaml.safe_dump(c))
         return subprocess.run([sys.executable, str(tool), str(cfg), "--approved-sha", sha], capture_output=True, text=True)
 
     padded = build(7)
-    r = run(padded, None)                      # no key: the packager's default width, 7
+    r = run(padded)
     assert r.returncode == 0 and (padded / ".git_commit_success").exists(), r.stdout + r.stderr
     unpadded = build(0)
-    r = run(unpadded, 7)                       # v22-style names under a v23 config: refused
+    r = run(unpadded)                          # v22-style names: refused
     assert r.returncode != 0 and not (unpadded / ".git_commit_success").exists()
 
 

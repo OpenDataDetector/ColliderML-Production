@@ -417,8 +417,7 @@ def verify_chunk(release_root, prefix, chunk_index, chunk_size, release_events, 
         exp = list(range(a, b + 1))
         res += [_guard("inventory", checks.inventory, view, objects, a, b, chunk_size, prefix, spec),
                 _guard("event_identity", checks.event_identity, view, objects, a, b, exp, spec),
-                _guard("schema", checks.schema, view, objects, contracts_dir, {"particles": particles_contract},
-                       carried=tuple(spec)),
+                _guard("schema", checks.schema, view, objects, contracts_dir, {"particles": particles_contract}),
                 _guard("links", checks.links, view, exp, objects)]
         trk_tables = tuple(o for o in ("tracker_hits", "tracker_simhits") if o in objects)
         if trk_tables:
