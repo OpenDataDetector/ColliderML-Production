@@ -922,11 +922,9 @@ def release_check(campaign, ref_version_dir, cand_version_dir, run_size, release
         r.fail("reference and candidate are the same directory (self-comparison)")
     ref_real = {os.path.realpath(f) for f in inputs if f.startswith(str(ref_version_dir).rstrip("/") + "/")}
     cand_real = {os.path.realpath(f) for f in inputs if f.startswith(str(cand_version_dir).rstrip("/") + "/")}
-    if ref_real & cand_real:
-        r.fail(f"{len(ref_real & cand_real)} table(s) read on both sides (self-comparison)")
     def _ids(paths):                     # a hard link has another realpath but the same device and inode
         return {(st.st_dev, st.st_ino) for st in (os.stat(f) for f in paths if os.path.exists(f))}
-    if ref_real != cand_real and _ids(ref_real) & _ids(cand_real):
+    if _ids(ref_real) & _ids(cand_real):
         r.fail("a table is the same file on both sides (hard link; self-comparison)")
     # a copied tracks table is the same reconstruction on both sides
     def _track_sha(vd):
@@ -1208,7 +1206,8 @@ def main(argv=None):
                       "truth_base": a.truth_base, "carried_frozen": frozen}
     elif a.cmd == "reduce":
         paths = sorted(glob.glob(a.summaries))
-        S = [json.loads(Path(p).read_text()) for p in paths]
+        raw = {p: Path(p).read_bytes() for p in paths}      # one read: the bytes reduced are the bytes hashed
+        S = [json.loads(raw[p]) for p in paths]
         out = reduce(S, a.release_events, a.chunk_size, a.pileup_mu)
     elif a.cmd == "extension-block":
         out, extra_meta = extension_block(a.campaign, a.launch_record, a.launch_digest, a.block, a.summary_out,
@@ -1256,7 +1255,7 @@ def main(argv=None):
     if a.cmd == "chunk":
         meta.update({"window": list(win), "shards": dict(SHARDS), "launch_digest": a.launch_digest})
     elif a.cmd == "reduce":
-        meta["summaries_sha256"] = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
+        meta["summaries_sha256"] = {p: hashlib.sha256(b).hexdigest() for p, b in raw.items()}
     meta["verifier_sha256"] = run_checks.verifier_digests()
     if meta["verifier_sha256"] != digests_at_start:
         changed = Result("verifier_identity", expected=1, examined=1)

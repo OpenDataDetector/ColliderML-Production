@@ -1690,6 +1690,9 @@ def _reconcile(rec, cr, cname, v, apply, purge_failed) -> int:
         w = _window_of(Path(tmp).name.rsplit(".", 2)[0].lstrip("."))
         if w is not None and ("package_parquet", w[0] // cr["chunk_size"]) not in held:
             actions.append(("tmp", Path(tmp), None, None, None, None, "package_parquet", w[0] // cr["chunk_size"]))
+    for tmp in glob.glob(str(v / "geometry" / "*" / ".*.tmp")):     # the geometry table is written by chunk 0
+        if ("package_parquet", 0) not in held:
+            actions.append(("tmp", Path(tmp), None, None, None, None, "package_parquet", 0))
     for tmp in glob.glob(str(v / "runs" / "*" / "provenance" / ".*.tmp")):
         u = int(Path(tmp).parts[-3])
         if not any((st_, u) in held for st_ in RUN_STAGES):
@@ -1936,7 +1939,7 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
         probs.append(f"shards read are not exactly the chunk's produced and carried shards "
                      f"({len(set(shards) - set(want))} other, {len(set(want) - set(shards))} not read)")
     for f, h in want.items():
-        if h is not None and shards.get(f) not in (None, h):
+        if h is not None and shards.get(f) != h:
             probs.append(f"{Path(f).name}: read bytes differ from the accepted chunk manifest")
     return probs
 
@@ -1956,8 +1959,8 @@ def verification_current(rec: dict, cr: dict, i: int, jobs=None) -> tuple[bool, 
         return False, [f"chunk {i} packaging {st['state']}"]
     produced = {k: m["sha256"] for k, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items()}
     probs = verification_report_problems(rec, cr, i, doc, produced)
-    if sf.exists() and (doc.get("meta") or {}).get("summary_sha256") != sha256_file(sf):
-        probs.append("summary changed since the report")
+    if not sf.exists() or (doc.get("meta") or {}).get("summary_sha256") != sha256_file(sf):
+        probs.append("summary missing or changed since the report")
     return not probs, probs
 
 
@@ -2154,9 +2157,6 @@ def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool,
             probs.append(f"block {k}: a test row contradicts the pass rule")
         if r.get("pass") is True and any(x["status"] == "fail" for x in tested):
             probs.append(f"block {k}: {r['check']} passes with a failing test row")
-    if not is_ref and sum(len((r.get("info") or {}).get("tests") or []) for r in results[1:]) != \
-            (results[1].get("thresholds") or {}).get("n_tests"):
-        probs.append(f"block {k}: the two families do not list every test")
     return probs
 
 
@@ -2240,11 +2240,20 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
             rk = ea["reference_block"]
             _ref["probs"] = extension_block_problems(rec, cname, rk, None, jobs)
             try:
-                _ref["summary"] = (json_once(ext_paths(cr, rk)[0])[0].get("meta") or {}).get("summary") or {}
-            except (OSError, ValueError):
-                _ref["summary"] = {}
+                rdoc = json_once(ext_paths(cr, rk)[0])[0]
+                _ref["summary"] = (rdoc.get("meta") or {}).get("summary") or {}
+                _ref["tests"] = {(x["family"], x["name"]): x["populated"] for x in rdoc["results"][1]["info"]["reference"]}
+            except (OSError, ValueError, KeyError, IndexError, TypeError):
+                _ref["summary"], _ref["tests"] = {}, {}
         if _ref["probs"]:
             probs.append(f"block {k}: the reference block does not bind: {_ref['probs'][0]}")
+        rows = [x for r in results[1:] for x in (r.get("info") or {}).get("tests") or [] if isinstance(x, dict)]
+        keys = [(x.get("family"), x.get("name")) for x in rows]
+        if sorted(keys) != sorted(_ref["tests"]) or any((r.get("thresholds") or {}).get("n_tests") != len(_ref["tests"])
+                                                         for r in results[1:]) or any(
+                (x.get("status") == "not_populated") == _ref["tests"][key] for x, key in zip(rows, keys)
+                if key in _ref["tests"] and x.get("status") != "no_release1_tables"):
+            probs.append(f"block {k}: its tests are not the reference block's, each once, skipped only where unpopulated")
         rs = meta.get("reference_summary") or {}
         if not rs.get("sha256") or rs["sha256"] != _ref["summary"].get("sha256"):
             probs.append(f"block {k}: tested against another reference summary than the reference block's current one")
@@ -2258,28 +2267,32 @@ def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[st
     if not ea or stage == VERIFY:
         return []
     cr = camp(rec, cname)
+    failed = ext_stopped(cr)
+    if failed:
+        return [f"{stage}: acceptance of {failed[0]} failed or did not finish ({len(failed)} block(s)): the campaign "
+                "stops for a decision; no further unit is dispatched"]
     early = ext_early_runs(cr, ea)
     outside = sorted(u for u in units if not ({u} if stage in RUN_STAGES else _contributing_runs(cr, u)) <= early)
-    if not outside:
-        return []
     jobs, ref = live_jobs(), {}
-    for k in (ea["reference_block"], ea["first_block"]):
+    for k in ((ea["reference_block"], ea["first_block"]) if outside else ()):
         why = extension_block_problems(rec, cname, k, None, jobs, ref)
         if why:
             return [f"{stage}: {len(outside)} unit(s) outside the reference and first blocks (e.g. {outside[0]}) wait for "
                     f"the acceptance of block {k}: {why[0]}"]
+    return []
+
+
+def ext_stopped(cr: dict) -> list[str]:
+    """Block reports that fail, and block checks that did not finish (block<k>.incomplete)."""
     vd = ext_paths(cr, 0)[0].parent
-    failed = [f.name for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))]   # an unfinished check stops too
+    failed = [f.name for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))]
     for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].json")):
         try:
             if json.loads(f.read_text()).get("all_pass") is not True:
                 failed.append(f.name)
         except (OSError, ValueError):
             failed.append(f.name)
-    if failed:
-        return [f"{stage}: acceptance of {failed[0]} failed ({len(failed)} failing block report(s)): the campaign stops "
-                "for a decision; no further unit is dispatched"]
-    return []
+    return failed
 
 
 def extension_release_problems(rec: dict, cname: str, ver: dict | None = None) -> list[str]:
@@ -2287,7 +2300,8 @@ def extension_release_problems(rec: dict, cname: str, ver: dict | None = None) -
     ea = ext_settings(rec, cname)
     if not ea:
         return []
-    cr, jobs, ref, probs, shas = camp(rec, cname), live_jobs(), {}, [], {}
+    cr, jobs, ref, shas = camp(rec, cname), live_jobs(), {}, {}
+    probs = [f"block check {x} did not finish" for x in ext_stopped(cr) if x.endswith(".incomplete")]
     for k in range(ext_n_blocks(cr, ea)):
         g = {}
         why = extension_block_problems(rec, cname, k, g, jobs, ref)
@@ -2510,7 +2524,8 @@ def geometry_problems(rec, cr, jobs) -> list[str]:
     g = ((unit_state(rec, cr, "package_parquet", 0, jobs).get("rec") or {}).get("container_record") or {}).get("geometry")
     files = [os.path.realpath(f) for f in _tree_files(Path(cr["version_dir"]) / "geometry")]
     if not g:
-        return [] if not files else ["geometry/ holds files chunk 0 did not record"]
+        need = set(cr["objects"]) & {"tracker_hits", "tracker_simhits"}
+        return ["chunk 0 recorded no geometry table"] if need or files else []
     if files != [os.path.realpath(g["path"])] or sha256_file(g["path"]) != g["sha256"]:
         return [f"geometry/ is not exactly the table chunk 0 wrote ({g['path']})"]
     d = unit_state(rec, cr, "digitization", 0, jobs)
@@ -2629,9 +2644,10 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
             probs.append("release-wide reductions were computed from other summaries than these chunks'")
         if (d.get("meta") or {}).get("verifier_sha256") != rec["verifier"]["digests"]:
             probs.append("release-wide reductions ran another verifier")
-        mu = [r.get("thresholds", {}).get("mu") for r in d.get("results") or [] if isinstance(r, dict) and r.get("check") == "pileup"]
-        if mu != [PILEUP_MU[cname]]:
-            probs.append(f"release-wide reductions have no pileup check at mu {PILEUP_MU[cname]}")
+        res_ = [r for r in d.get("results") or [] if isinstance(r, dict)]
+        if sorted(r.get("check") for r in res_) != sorted(REDUCE_RESULTS) or \
+                [r.get("thresholds", {}).get("mu") for r in res_ if r.get("check") == "pileup"] != [PILEUP_MU[cname]]:
+            probs.append(f"release-wide reductions are not {REDUCE_RESULTS} with pileup at mu {PILEUP_MU[cname]}")
         ver["release_reductions"] = red_sha
     if rec.get("require_tracking_bound", True):
         tb, got = vd / "tracking_bound.json", {}
@@ -2665,6 +2681,7 @@ TB_OBJECTS = ("particles", "tracker_simhits", "tracker_hits", "tracks")   # the 
 # > -0.002 (PU0); "no_significant_loss" = 95% upper bound >= 0 in every conclusive bin (PU200, Daniel 2026-11-29)
 P5_RULES = ("production", "no_significant_loss")
 PILEUP_MU = {"hard_scatter": 0, "full_pileup": 200}
+REDUCE_RESULTS = ("release_complete", "duplicate_hard_scatter", "tops", "top_decays", "period_homogeneity", "pileup")
 # the signed D2 fake-rate exceptions (as verify/chunk_verify.py D2_FAKE_BINS)
 D2_FAKE_BINS = {"full_pileup": ("pT[0.7,0.8) |eta|[1.0,2.0)", "pT[0.7,0.8) |eta|[2.0,2.5)", "pT[0.8,1.0) |eta|[1.0,2.0)"),
                 "hard_scatter": ()}
@@ -2953,8 +2970,10 @@ def rehash(rec: dict, cname: str, workers: int) -> int:
            "expected_sha256": hashlib.sha256(canonical(want)).hexdigest(), "mismatches": bad[:200],
            "n_mismatches": len(bad), "errors": res["errors"][:200], "all_match": bool(want) and not bad and not res["errors"],
            "written_utc": datetime.datetime.utcnow().isoformat() + "Z"}
-    out_p.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    tmp = out_p.with_name(f".{out_p.name}.tmp")
+    tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     journal.unlink(missing_ok=True)
+    os.replace(tmp, out_p)
     print("\n".join((bad + res["errors"])[:50]))
     print(f"rehash {cname}: {len(want)} file(s), {len(bad)} mismatch(es), {len(res['errors'])} error(s) -> {out_p}")
     return 0 if doc["all_match"] else 1
@@ -3183,7 +3202,7 @@ def release_verify_bytes(rec, cname, published_root, remote_listing, jobs_n, no_
         allowed = {**{r: m["sha256"] for r, m in man["files"].items()}, **(man.get("meta_files") or {})}
         probs += [f"portal {r}: {remote.get(r)} != {m['sha256']}" for r, m in man["files"].items() if remote.get(r) != m["sha256"]]
         probs += [f"portal {r}: {remote.get(r)} != {h}" for r, h in (man.get("meta_files") or {}).items()
-                  if r in remote and remote[r] != h]
+                  if (r in remote or r.startswith("geometry/")) and remote.get(r) != h]
         extra = sorted(set(remote) - set(allowed))
         if extra:
             probs.append(f"portal lists {len(extra)} entr(y/ies) outside the manifest, e.g. {extra[0]}")
@@ -3469,6 +3488,9 @@ def main(argv=None) -> int:
                 blocked.append(f"{a.stage} {u}: {probs[:3]}")
             else:
                 todo.append(u)
+        if publication_root_problems(rec, a.out):
+            print("\n".join(publication_root_problems(rec, a.out)))
+            return 1
         Path(a.out).write_text("".join(f"{u}\n" for u in todo))
         for b in blocked:
             print(b)
@@ -3481,12 +3503,9 @@ def main(argv=None) -> int:
         return 0 if ok else 1
     if a.cmd == "dispatch":
         cr = camp(rec, a.campaign)
-        raw = Path(a.units).read_text()
-        units = [int(x) for x in raw.split()]
-        probs = check(rec)
-        # C4: never dispatch into a production staging root without a production authorization (check() has the
-        # same rule; repeated here so a change to check() cannot drop it)
-        probs += [x for x in production_record_problems(rec) if x not in probs]
+        units = [int(x) for x in Path(a.units).read_text().split()]
+        raw = "".join(f"{u}\n" for u in units)        # one unit per line, as the Slurm drivers read it
+        probs = check(rec)          # includes production_record_problems (C4)
         if is_production_record(rec) and a.stage != VERIFY:
             probs += staging_marker_problems(a.campaign, cr)
         probs += first_block_problems(rec, a.campaign, a.stage, units)

@@ -676,7 +676,7 @@ def package_chunk(
         real = Path(os.path.realpath(f))
         st = real.stat()
         rec = {"realpath": str(real), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino}
-        if f.name != sim_input_name:
+        if f.name != sim_input_name:        # the Geant4 input (12 GB per PU200 run): stat only
             rec["sha256"] = _sha256(real)
         inputs[str(f)] = rec
 
@@ -690,15 +690,7 @@ def package_chunk(
         if remap_particle_ids and obj in ID_COLUMNS:
             files += sorted((run_dir / "particles").glob("*.parquet")) + [run_dir / sim_input_name]
         for f in files:
-            if str(f) in inputs or not f.exists():
-                continue
-            real = Path(os.path.realpath(f))
-            st = real.stat()
-            rec = {"realpath": str(real), "size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino}
-            # the Geant4 input is frozen in the parent baseline (12 GB per PU200 run): stat only
-            if f.name != sim_input_name:
-                rec["sha256"] = _sha256(real)
-            inputs[str(f)] = rec
+            _note_file(f)
 
     def particle_map(run_dir: Path) -> RunParticleMap:
         if run_dir not in particle_maps:

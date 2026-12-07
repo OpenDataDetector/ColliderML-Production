@@ -24,7 +24,8 @@ def fill_hit_index(table: pa.Table) -> pa.Table:
         raise RuntimeError("hit_index: null event rows or a sliced column")
     pid = table.column("particle_id").combine_chunks().flatten()
     t = table.column("true_time").combine_chunks().flatten()
-    if len(pid) != len(t) or len(pid) != len(hi.flatten()):
+    n = np.diff(hi.offsets.to_numpy())
+    if any(not np.array_equal(np.diff(table.column(c).combine_chunks().offsets.to_numpy()), n) for c in ("particle_id", "true_time")):
         raise RuntimeError("tracker_simhits: hit_index, particle_id and true_time nesting differs")
     if t.null_count or not np.isfinite(t.to_numpy(zero_copy_only=False)).all():
         raise RuntimeError("tracker_simhits: null or non-finite true_time, cannot order the simhits of a particle")

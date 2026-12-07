@@ -62,7 +62,8 @@ def hash_one(path: str) -> dict:
 
 
 def read_journals(journal: str) -> dict:
-    """path -> last complete entry over the journal and its shard files (a torn last line is ignored)."""
+    """path -> a complete entry over the journal and its shard files, preferring one that matches the file on disk
+    now (a torn last line is ignored)."""
     out = {}
     for j in sorted({journal, *glob.glob(glob.escape(journal) + ".*of*")}):
         if not os.path.isfile(j):
@@ -73,7 +74,7 @@ def read_journals(journal: str) -> dict:
                     e = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(e, dict) and e.get("path") and e.get("sha256"):
+                if isinstance(e, dict) and e.get("path") and e.get("sha256") and not current(out.get(e["path"]), e["path"]):
                     out[e["path"]] = e
     return out
 

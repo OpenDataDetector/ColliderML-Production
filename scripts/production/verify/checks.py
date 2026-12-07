@@ -666,6 +666,11 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
             ev = t.column("event_id").to_numpy().astype(np.int64)
             off = t.column("detector").combine_chunks().offsets.to_numpy()
             row = np.repeat(np.arange(len(ev)), np.diff(off))
+            r.expected += len(ev)
+            r.examined += len(ev)
+            if any(not np.array_equal(np.diff(t.column(c).combine_chunks().offsets.to_numpy()), np.diff(off)) for c in cols[2:]):
+                r.fail(f"{obj} {f.name}: {cols[2:]} are not aligned hit by hit with detector")
+                continue
             why = {}
 
             def flag(mask, text):
@@ -691,8 +696,6 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
                         flag(o[bad], text)
                     with np.errstate(invalid="ignore"):
                         flag(o[~first & ~(np.diff(ttv[o], prepend=0) >= 0)], "hit_index of a particle is not ordered in true_time")
-            r.expected += len(ev)
-            r.examined += len(ev)
             for i in sorted(why):
                 r.fail(f"{obj} event {int(ev[i])}: {why[i]}")
     return r

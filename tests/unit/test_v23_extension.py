@@ -451,11 +451,20 @@ def test_first_block_and_stop_rule_gate_dispatch(tmp_path, monkeypatch, ext):
     f2 = b.report(2)
     f2.write_text(json.dumps(dict(json.loads(f2.read_text()), all_pass=False)))
     assert any("the campaign stops for a decision" in x for x in gate("digitization", late))
-    assert gate("digitization", early) == []
+    assert any("the campaign stops for a decision" in x for x in gate("digitization", early))
     b.report(2)
     assert gate("digitization", late) == []
+    stop = f2.with_suffix(".incomplete")             # a block check that did not finish stops dispatch and release
+    stop.touch()
+    assert gate("digitization", early) and vc.extension_release_problems(b.rec, CAMP)
+    stop.unlink()
     ver = {}
     assert vc.extension_release_problems(b.rec, CAMP, ver) == [] and sorted(ver["extension_blocks"]) == ["0", "1", "2"]
+    doc = json.loads(f2.read_text())             # a test row replaced by a copy of another passing row
+    rows = doc["results"][1]["info"]["tests"]
+    rows[1] = dict(rows[0])
+    f2.write_text(json.dumps(doc))
+    assert any("not the reference block's" in x for x in vc.extension_block_problems(b.rec, CAMP, 2))
     # a campaign without the rule is not gated
     del b.rec["extension_acceptance"]
     assert gate("digitization", late) == [] and vc.extension_release_problems(b.rec, CAMP) == []
