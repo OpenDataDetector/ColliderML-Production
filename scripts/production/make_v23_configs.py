@@ -150,12 +150,12 @@ def sub_once(pattern, repl, text, name):
 # the sw:pr-8 base of the pilot). Its acts package carries two patches: the EDM4hep covariance order fix (D13b: the
 # track covariance is written in the EDM4hep parameter order, so Pandora's sigma(p)/p cut reads var(omega);
 # testbed/v23_plan/r10/actscov/RECORD.md) and VertexTrackLinkWriter (module colliderml_vertex_links, source in
-# image/vertex_track_links/). x86_64 manifest digest sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868, image id 6187af94...
+# image/vertex_track_links/). x86_64 manifest digest sha256:d91907fa137af5321ea2d5cacd16e3dd13b6464f07b403cc24af4ec5b4dc0b1b, image id e1175583...
 # The tag pr-9 can move (new commits, the aarch64 build): the launch record binds the full image id and the digest.
 # Tracking outputs equal those of colliderml-sim:20261207 (testbed/v23_plan/r10/swimage/RECORD.md).
 # The archive is a save of the pulled image (same id).
 SIM_IMAGE = "ghcr.io/opendatadetector/sw:pr-9"
-SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207.tar"
+SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207b.tar"
 # Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
 # ghcr.io/opendatadetector/colliderml-reco:20261127 (manifest digest
 # sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9, image id a61ba905..., ECAL gap
