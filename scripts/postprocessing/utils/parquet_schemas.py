@@ -100,7 +100,6 @@ PFOS_PARQUET_TYPES = {
     "px": list_of(pa.float32()),
     "py": list_of(pa.float32()),
     "pz": list_of(pa.float32()),
-    "goodness_of_pid": list_of(pa.float32()),
     "cluster_ids": nested_list_of(pa.uint32()),
     "track_ids": nested_list_of(pa.uint32()),
 }

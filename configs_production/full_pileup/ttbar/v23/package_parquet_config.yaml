@@ -53,8 +53,17 @@ release_events: 100000         # chunks are cut from the release, not the run di
 sort_by_event_id: true         # D3: outer rows strictly ascending in event_id
 vertex_links: true             # reco/vertices track_ids, track_weights, truth_interaction(_dz)
 drop_columns:                  # P-D3: no time measurement in the geometric digitisation
-  tracker_hits: [time, var_time]   # true times: truth/tracker_simhits true_time
+  tracker_hits: [time, var_time,   # true times: truth/tracker_simhits true_time
+                 local_eta, local_phi, global_eta, global_phi, eta_angle, phi_angle]
+                                   # D16 (Daniel 2026-12-06): ATLAS dump features, not defined for ODD hits
+  pfos: [goodness_of_pid]          # D15 (Daniel 2026-12-06): Pandora sets no such quantity (0 in v22);
+                                   # per-run tables written before that date still hold the column
 shared_hits_from_hit_ids: true # n_shared_hits recomputed per event from hit_ids (ACTS leaves it 0)
+tracker_detector_codes: true   # Daniel 2026-12-06 (5a): Release 1 detector code per tracker volume (0-8)
+fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time
+tracker_surfaces: true         # D16: geometry/tracker_surfaces, one table per version, from run 0's tracker_surfaces.csv
+schema_version: "colliderml-release2-v23.1"   # 5c: footer keys schema_version, table, column_notes
+event_digits: 7                # 5c: zero-padded shard names (events0000000-0000999; PU0 ids reach 1,279,999)
 truth_completion:              # D8: base of particles_completed (Release 1, read-only)
   base_dir: "/global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/parquet/truth/particles"
 

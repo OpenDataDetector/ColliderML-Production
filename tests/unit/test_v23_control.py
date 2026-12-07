@@ -1094,7 +1094,7 @@ def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, t
 def test_r8_c5_authorization_binds_the_verifier_digests(tmp_path):
     vdir = REPO / "scripts" / "production" / "verify"
     dig = vc._verifier_digests(str(vdir))
-    assert len(dig) == 22 and all(vc.tracked_in_repo(vdir / k) for k in dig)
+    assert len(dig) == 23 and all(vc.tracked_in_repo(vdir / k) for k in dig)
     assert vc.verifier_authorization_problems({}, str(vdir), dig) == []                     # rehearsal
     assert vc.verifier_authorization_problems({"verifier_digests": dig}, str(vdir), dig) == []
     assert any("verifier_digests missing" in x for x in vc.verifier_authorization_problems({"x": 1}, str(vdir), dig))

@@ -1,6 +1,7 @@
 {
  "object": "calo_cells",
  "status": "draft",
+ "schema_version": "colliderml-release2-v23.1",
  "fields": [
   {
    "name": "event_id",
@@ -14,7 +15,7 @@
    "type": "list<element: uint8>",
    "nullable": true,
    "unit": "",
-   "note": ""
+   "note": "9 ECAL neg endcap, 10 ECAL barrel, 11 ECAL pos endcap, 12 HCAL neg endcap, 13 HCAL barrel, 14 HCAL pos endcap"
   },
   {
    "name": "cell_id",
@@ -70,7 +71,7 @@
    "type": "list<element: list<element: float>>",
    "nullable": true,
    "unit": "GeV",
-   "note": ""
+   "note": "Geant4 deposit per contributing particle, GeV (not MeV)"
   }
  ]
 }

@@ -15,8 +15,9 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from vlib import (C_MM_PER_NS, FNAME, GROUP, INVALID_ID, Result, by_event, index_events, read, read_object, sha256, shards,
-                  window_of, object_dir)
+from vlib import (ANGLE_COLUMNS, C_MM_PER_NS, EVENT_DIGITS, FNAME, FOOTER_EXEMPT_CARRIED, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result,
+                  TRACKER_DETECTOR_RELEASE1, TRACKER_DETECTOR_V22, by_event, index_events, read, read_object, sha256,
+                  geometry_file, shard_name, shards, window_of, object_dir)
 
 COV5 = ["d0", "z0", "phi", "theta", "qop"]
 
@@ -25,7 +26,10 @@ COV5 = ["d0", "z0", "phi", "theta", "qop"]
 def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object_spec=None) -> Result:
     """Exactly one canonically named shard per object per window; no dotfiles, no dangling links.
     object_spec {obj: (prefix, first, last, chunk)} overrides the defaults per object (carried parent shards
-    keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last])."""
+    keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last]).
+    Every shard named after the release (a produced object, or a carried one linked under the release prefix)
+    must carry the zero-padded event range (vlib.EVENT_DIGITS digits, events0000000-0000999): the unpadded name
+    of v22 and earlier is non-canonical. Only a carried shard read under its parent's own prefix keeps its name."""
     spec = object_spec or {}
     r = Result("inventory", thresholds={"chunk_size": chunk_size, "events": [first_event, last_event],
                                         "prefix": prefix, "object_spec": {k: (v if isinstance(v, dict) else list(v))
@@ -58,6 +62,9 @@ def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object
             m = FNAME.match(n)
             if not m or m["obj"] != obj or m["group"] != GROUP[obj] or m["prefix"] != pfx:
                 r.fail(f"{obj}: non-canonical file {n}")
+                continue
+            if (obj not in spec or pfx == prefix) and n != shard_name(pfx, obj, int(m["a"]), int(m["b"])):
+                r.fail(f"{obj}: non-canonical file {n} (event range not zero-padded to {EVENT_DIGITS} digits)")
                 continue
             got.setdefault((int(m["a"]), int(m["b"])), []).append(n)
         for w in windows:
@@ -108,10 +115,14 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
 
 
 # ----------------------------------------------------------------------------------------------- schema
-def schema(cand, objects, contract_dir, contract_names=None) -> Result:
+def schema(cand, objects, contract_dir, contract_names=None, carried=()) -> Result:
     """Footer of every shard equal to the frozen contract: names, order, types, nullability.
-    contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200)."""
-    r = Result("schema")
+    contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200).
+    Footer metadata: schema_version equal to the contract's and table equal to <group>/<object>, on every
+    shard. The one exception is a carried object named in vlib.FOOTER_EXEMPT_CARRIED (links to parent files);
+    it is recorded in the thresholds with its reason. A carried object not named there needs the footer."""
+    exempt = {o: FOOTER_EXEMPT_CARRIED[o] for o in carried if o in FOOTER_EXEMPT_CARRIED and o in objects}
+    r = Result("schema", thresholds={"carried": sorted(carried), "footer_exempt": exempt})
     names = contract_names or {}
     for obj in objects:
         cpath = Path(contract_dir) / f"{names.get(obj, obj)}.json"
@@ -119,7 +130,9 @@ def schema(cand, objects, contract_dir, contract_names=None) -> Result:
             r.skipped += 1
             r.details.append(f"{obj}: no contract")
             continue
-        contract = json.loads(cpath.read_text())["fields"]
+        cdoc = json.loads(cpath.read_text())
+        contract = cdoc["fields"]
+        r.thresholds.setdefault("schema_version", {})[obj] = None if obj in exempt else cdoc.get("schema_version")
         for f in shards(cand, obj):
             r.expected += 1
             r.examined += 1
@@ -131,6 +144,23 @@ def schema(cand, objects, contract_dir, contract_names=None) -> Result:
                 diff = [f"missing {x}" for x in wn if x not in gn] + [f"extra {x}" for x in gn if x not in wn]
                 diff += [f"{g} != {w}" for g, w in zip(got, want) if g[0] == w[0] and g != w]
                 r.fail(f"{obj}: {f.name}: {diff[:5] or 'field order differs'}")
+                continue
+            if obj in exempt:
+                continue
+            meta = {k.decode(): v.decode() for k, v in (s.metadata or {}).items()}
+            want_meta = {"schema_version": cdoc.get("schema_version"), "table": f"{GROUP[obj]}/{obj}"}
+            if want_meta["schema_version"] is None:
+                r.fail(f"{obj}: contract {cpath.name} has no schema_version")
+            elif any(meta.get(k) != v for k, v in want_meta.items()):
+                r.fail(f"{obj}: {f.name}: footer metadata {({k: meta.get(k) for k in want_meta})} != {want_meta}")
+            elif cdoc.get("dropped_columns") is not None:
+                # a dropped column is absent from the fields (checked above) and named in the footer
+                try:
+                    got_dropped = sorted(json.loads(meta.get("dropped_columns", "null")) or {})
+                except ValueError:
+                    got_dropped = None
+                if got_dropped != sorted(cdoc["dropped_columns"]):
+                    r.fail(f"{obj}: {f.name}: footer dropped_columns {got_dropped} != {sorted(cdoc['dropped_columns'])}")
     return r
 
 
@@ -507,10 +537,61 @@ def _same(x, y) -> bool:
     return type(x) is type(y) and x == y
 
 
-def identity(ref_dir, cand_dir, objects, n_events=None) -> Result:
+# Columns v23 writes differently from v22 on purpose, named one by one (Daniel 2026-12-06, decision 5a): the
+# native `detector` of the two tracker tables. Such a column is not skipped: the candidate must hold the Release 1
+# code of each hit's volume_id and the reference the v22 code of the same volume (volume_id itself is compared
+# like every other column). Every column not named here must be identical.
+V23_RECODED_VS_V22 = {"tracker_hits": ("detector",), "tracker_simhits": ("detector",)}
+
+
+def _recoded_detector_ok(ref_row: dict, cand_row: dict) -> bool:
+    try:
+        return (cand_row["detector"] == [TRACKER_DETECTOR_RELEASE1[v] for v in cand_row["volume_id"]]
+                and ref_row["detector"] == [TRACKER_DETECTOR_V22[v] for v in ref_row["volume_id"]])
+    except (KeyError, TypeError):
+        return False
+
+
+_RECODE_RULES = {"detector": _recoded_detector_ok}
+
+# Columns of v22 that v23 does not hold, named one by one (Daniel 2026-12-06, D15 and D16). Such a column is not
+# skipped: it must be absent from the candidate and satisfy its rule in the reference (0 for every PFO or hit, so
+# nothing is lost). A reference column missing in the candidate and not named here fails as before.
+#   V23_DROPPED_VS_V22         packaged tables: pfos.goodness_of_pid and the six tracker_hits angle columns;
+#   V23_NATIVE_DROPPED_VS_V22  per-run tables: goodness_of_pid only. The ACTS writer of the image still writes the
+#                              six angle columns (0) into the per-run tracker_hits and packaging drops them, so in
+#                              a per-run comparison they are ordinary columns that must be equal.
+V23_DROPPED_VS_V22 = {"pfos": ("goodness_of_pid",), "tracker_hits": ANGLE_COLUMNS}
+V23_NATIVE_DROPPED_VS_V22 = {"pfos": ("goodness_of_pid",)}
+
+
+def _all_zero(v) -> bool:
+    return isinstance(v, list) and all(type(x) is float and x == 0.0 for x in v)
+
+
+_DROP_RULES = {"goodness_of_pid": _all_zero, **{c: _all_zero for c in ANGLE_COLUMNS}}
+
+
+def identity(ref_dir, cand_dir, objects, n_events=None, recoded=None, dropped=None) -> Result:
     """Native tables of two run dirs identical per event: every reference column present, same events,
-    values and null masks equal. Unit = (object, event)."""
-    r = Result("identity")
+    values and null masks equal. Unit = (object, event).
+    recoded {object: (column, ...)} names the columns expected to differ by a known rule (V23_RECODED_VS_V22 for
+    v23 against v22); they are checked against that rule on both sides.
+    dropped {object: (column, ...)} names the reference columns the candidate must NOT hold (V23_DROPPED_VS_V22);
+    the reference values are checked against the column's rule. A named column without a rule is an error;
+    there is no way to skip a column."""
+    recoded = {o: tuple(c) for o, c in (recoded or {}).items()}
+    dropped = {o: tuple(c) for o, c in (dropped or {}).items()}
+    r = Result("identity", thresholds={"recoded": {o: list(c) for o, c in recoded.items()},
+                                       "dropped": {o: list(c) for o, c in dropped.items()}})
+    for o, cols in dropped.items():
+        for c in cols:
+            if c not in _DROP_RULES:
+                raise ValueError(f"identity: no drop rule for column {o}.{c}")
+    for o, cols in recoded.items():
+        for c in cols:
+            if c not in _RECODE_RULES:
+                raise ValueError(f"identity: no recode rule for column {o}.{c}")
     for obj in objects:
         a = read_object(ref_dir, obj)
         b = read_object(cand_dir, obj)
@@ -518,9 +599,15 @@ def identity(ref_dir, cand_dir, objects, n_events=None) -> Result:
         evs = sorted(ia)
         if n_events is not None:
             evs = [e for e in evs if e < n_events]
-        missing_cols = [c for c in a.column_names if c not in b.column_names]
+        drop = dropped.get(obj, ())
+        missing_cols = [c for c in a.column_names if c not in b.column_names and c not in drop]
         if missing_cols:
             r.fail(f"{obj}: columns missing in candidate: {missing_cols}")
+        for c in drop:
+            if c in b.column_names:
+                r.fail(f"{obj}: dropped column {c} is present in the candidate")
+            if c not in a.column_names:
+                r.fail(f"{obj}: dropped column {c} is not in the reference")
         extra_ev = [e for e in ib if (n_events is None or e < n_events) and e not in ia]
         if extra_ev:
             r.fail(f"{obj}: extra events in candidate {extra_ev[:5]}")
@@ -531,9 +618,172 @@ def identity(ref_dir, cand_dir, objects, n_events=None) -> Result:
                 continue
             r.examined += 1
             for c in a.column_names:
-                if c in b.column_names and not _same(a.column(c)[ia[e]].as_py(), b.column(c)[ib[e]].as_py()):
+                if c in drop:
+                    if not _DROP_RULES[c](a.column(c)[ia[e]].as_py()):
+                        r.fail(f"{obj} event {e}: dropped column {c} holds information in the reference")
+                        break
+                    continue
+                if c not in b.column_names:
+                    continue
+                if c in recoded.get(obj, ()):
+                    need = ("detector", "volume_id")
+                    if not _RECODE_RULES[c]({k: a.column(k)[ia[e]].as_py() for k in need},
+                                            {k: b.column(k)[ib[e]].as_py() for k in need}):
+                        r.fail(f"{obj} event {e}: column {c} is not the expected recoding")
+                        break
+                elif not _same(a.column(c)[ia[e]].as_py(), b.column(c)[ib[e]].as_py()):
                     r.fail(f"{obj} event {e}: column {c} differs")
                     break
+    return r
+
+
+# ----------------------------------------------------------------------------------------------- D16
+def tracker_surfaces(version_dir, prefix, contract_dir, cand=None) -> Result:
+    """The version's geometry table (vlib.geometry_file). Unit = surface, plus one unit for the file.
+      * the file exists, its footer equals the tracker_surfaces contract (fields, schema_version, table
+        geometry/tracker_surfaces), and (volume_id, layer_id, surface_id) is unique;
+      * per surface: detector is the Release 1 code of volume_id; u, v unit and orthogonal, n = u x v (1e-6);
+        thickness, pitch0, pitch1, n_cells0, n_cells1 > 0;
+      * with cand: every (volume_id, layer_id, surface_id) of its tracker_hits and tracker_simhits shards is a row
+        of the table, and size_loc0 <= n_cells0, size_loc1 <= n_cells1 for every hit (unit = shard)."""
+    r = Result("tracker_surfaces", expected=1)
+    f = geometry_file(version_dir, prefix)
+    if not f.is_file():
+        r.examined += 1
+        r.fail(f"{f} missing")
+        return r
+    cdoc = json.loads((Path(contract_dir) / "tracker_surfaces.json").read_text())
+    s = pq.read_schema(f)
+    r.examined += 1
+    got = [(x.name, str(x.type), x.nullable) for x in s]
+    want = [(c["name"], c["type"], c.get("nullable", True)) for c in cdoc["fields"]]
+    meta = {k.decode(): v.decode() for k, v in (s.metadata or {}).items()}
+    want_meta = {"schema_version": cdoc.get("schema_version"), "table": "geometry/tracker_surfaces"}
+    if got != want:
+        r.fail(f"{f.name}: fields differ from the contract")
+        return r
+    if any(meta.get(k) != v for k, v in want_meta.items()):
+        r.fail(f"{f.name}: footer metadata {({k: meta.get(k) for k in want_meta})} != {want_meta}")
+    t = read(f)
+    col = lambda c: t.column(c).to_numpy()
+    n_s = t.num_rows
+    r.expected += n_s
+    r.examined += n_s
+    if n_s == 0:
+        r.fail(f"{f.name}: no surface")
+        return r
+    key = (col("volume_id").astype(np.uint64) << np.uint64(48)) | (col("layer_id").astype(np.uint64) << np.uint64(32)) \
+        | col("surface_id").astype(np.uint64)
+    bad = np.zeros(n_s, dtype=bool)
+    uk, cnt = np.unique(key, return_counts=True)
+    bad |= np.isin(key, uk[cnt > 1])
+    lut = np.full(256, 255, dtype=np.int64)
+    for v_, c_ in TRACKER_DETECTOR_RELEASE1.items():
+        lut[v_] = c_
+    bad |= (lut[col("volume_id")] != col("detector")) | (col("detector") == 255)
+    u, v, n = (np.stack([col(a + x) for x in "xyz"], 1) for a in "uvn")
+    with np.errstate(invalid="ignore"):
+        frame = np.maximum.reduce([np.abs(np.einsum("ij,ij->i", u, v)), np.linalg.norm(np.cross(u, v) - n, axis=1),
+                                   np.abs(np.linalg.norm(u, axis=1) - 1), np.abs(np.linalg.norm(v, axis=1) - 1)])
+        bad |= ~(frame <= 1e-6)
+        for c in ("thickness", "pitch0", "pitch1", "n_cells0", "n_cells1"):
+            bad |= ~(col(c) > 0)
+        bad |= ~np.isfinite(np.stack([col("cx"), col("cy"), col("cz")], 1)).all(axis=1)
+    for i in np.flatnonzero(bad):
+        r.fail(f"surface ({int(col('volume_id')[i])}, {int(col('layer_id')[i])}, {int(col('surface_id')[i])}): "
+               "duplicated, wrong detector code, frame not orthonormal, or a non-positive size")
+    if cand is not None:
+        order = np.argsort(key)
+        skey = key[order]
+        for obj in ("tracker_hits", "tracker_simhits"):
+            if not object_dir(cand, obj).is_dir():
+                continue
+            for sh in shards(cand, obj):
+                r.expected += 1
+                r.examined += 1
+                h = read(sh, ["volume_id", "layer_id", "surface_id"] + (["size_loc0", "size_loc1"] if obj == "tracker_hits" else []))
+                fl = lambda c: h.column(c).combine_chunks().flatten().to_numpy(zero_copy_only=False)
+                hk = (fl("volume_id").astype(np.uint64) << np.uint64(48)) | (fl("layer_id").astype(np.uint64) << np.uint64(32)) \
+                    | fl("surface_id").astype(np.uint64)
+                pos = np.clip(np.searchsorted(skey, hk), 0, len(skey) - 1)
+                miss = skey[pos] != hk
+                if miss.any():
+                    r.fail(f"{obj}: {sh.name}: {int(miss.sum())} hits on surfaces absent from the geometry table")
+                elif obj == "tracker_hits":
+                    row = order[pos]
+                    over = (fl("size_loc0") > col("n_cells0")[row]) | (fl("size_loc1") > col("n_cells1")[row])
+                    if over.any():
+                        r.fail(f"{obj}: {sh.name}: {int(over.sum())} clusters larger than the surface's cell counts")
+    return r
+
+
+# ----------------------------------------------------------------------------------------------- 5a, 5b
+def _flat(t, col):
+    arr = t.column(col).combine_chunks()
+    return arr.offsets.to_numpy(), arr.flatten()
+
+
+def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result:
+    """v23 tracker-table columns (Daniel 2026-12-06, 5a and 5b). Unit = (object, event).
+      * tracker_hits, tracker_simhits: detector = Release 1 code of the hit's volume_id (0-8; no 255, no other
+        volume);
+      * tracker_simhits: hit_index is 0..n-1 over the simhits of one particle_id of the event, in non-decreasing
+        true_time; 65535 exactly for the simhits without particle_id;
+    The six angle columns of earlier versions are not part of tracker_hits (D16): the schema check refuses them."""
+    r = Result("tracker_columns", thresholds={"detector": {str(k): v for k, v in TRACKER_DETECTOR_RELEASE1.items()},
+                                              "hit_index_unset": HIT_INDEX_UNSET})
+    lut = np.full(256, 255, dtype=np.int64)
+    for v, c in TRACKER_DETECTOR_RELEASE1.items():
+        lut[v] = c
+    for obj in objects:
+        cols = ["event_id", "detector", "volume_id"] + \
+            (["hit_index", "particle_id", "true_time"] if obj == "tracker_simhits" else [])
+        for f in shards(cand, obj):
+            t = read(f, cols)
+            ev = t.column("event_id").to_numpy().astype(np.int64)
+            off, det = _flat(t, "detector")
+            _, vol = _flat(t, "volume_id")
+            det, vol = det.to_numpy(zero_copy_only=False).astype(np.int64), vol.to_numpy(zero_copy_only=False)
+            row = np.repeat(np.arange(len(ev)), np.diff(off))
+            bad = np.zeros(len(ev), dtype=bool)
+            why = {}
+
+            def flag(mask, text):
+                if mask.any():
+                    rows = np.unique(row[mask]) if mask.shape == row.shape else np.flatnonzero(mask)
+                    bad[rows] = True
+                    for i in rows[:3]:
+                        why.setdefault(int(i), text)
+
+            flag((lut[vol] != det) | (det == 255), "detector is not the Release 1 code of volume_id")
+            if obj == "tracker_simhits":
+                _, hi = _flat(t, "hit_index")
+                _, pid = _flat(t, "particle_id")
+                _, tt = _flat(t, "true_time")
+                hi = hi.to_numpy(zero_copy_only=False).astype(np.int64)
+                nopid = np.asarray(pid.is_null())
+                pidv = pid.fill_null(0).to_numpy(zero_copy_only=False)
+                ttv = tt.fill_null(float("nan")).to_numpy(zero_copy_only=False)
+                flag(nopid != (hi == HIT_INDEX_UNSET), "hit_index 65535 does not coincide with a missing particle_id")
+                o = np.lexsort((hi, pidv, row))
+                o = o[~nopid[o]]
+                if len(o):
+                    first = np.ones(len(o), dtype=bool)
+                    first[1:] = (row[o][1:] != row[o][:-1]) | (pidv[o][1:] != pidv[o][:-1])
+                    m = np.zeros(len(row), dtype=bool)
+                    m[o[first]] = hi[o][first] != 0
+                    flag(m, "hit_index of a particle does not start at 0")
+                    m = np.zeros(len(row), dtype=bool)
+                    m[o[1:]] = ~first[1:] & (np.diff(hi[o]) != 1)
+                    flag(m, "hit_index of a particle is not 0..n-1")
+                    m = np.zeros(len(row), dtype=bool)
+                    with np.errstate(invalid="ignore"):
+                        m[o[1:]] = ~first[1:] & ~(np.diff(ttv[o]) >= 0)
+                    flag(m, "hit_index of a particle is not ordered in true_time")
+            r.expected += len(ev)
+            r.examined += len(ev)
+            for i in np.flatnonzero(bad):
+                r.fail(f"{obj} event {int(ev[i])}: {why.get(int(i), 'tracker column rule violated')}")
     return r
 
 

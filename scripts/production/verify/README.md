@@ -36,3 +36,29 @@ rule or another verifier (C1); P5 counts and input sha256 come from one explicit
 (`read_native_arm`, C2); each run's local event ids are range- and completeness-checked before the merge, run 1562
 clipped to entries 0-31 (C3); the full-release check fails on any P4, P6 or P7 failure outside the D2 fake-rate bins.
 Self-test: 185 cases pass (also `tests/unit/test_v23_verifier.py`).
+
+r10 (2026-12-06, Daniel's decisions 5a to 5c): `inventory` requires the zero-padded event range
+(`events0000000-0000999`, `vlib.EVENT_DIGITS` = 7 = the packager's `event_digits`) in the name of every shard named
+after the release, produced or carried; only a carried shard read under its parent's own prefix keeps its name.
+`schema` requires the footer keys `schema_version` (the contract's, `contracts.SCHEMA_VERSION`) and `table` on
+every shard, with one named exception, `vlib.FOOTER_EXEMPT_CARRIED`: the carried PU0 truth/particles, which are
+links to the v21 files (stated in `contracts/particles_pu0.json`, key `carried`); any other carried object without
+the footer fails. New check `tracker_columns` (detector equal to the Release 1 code of the hit's volume_id,
+`hit_index` 0..n-1 per particle in true_time order), mandatory in the chunk coverage when a tracker table is among the objects. `identity` takes
+`recoded=checks.V23_RECODED_VS_V22` for the comparison of v23 native tables with v22: the `detector` column of
+tracker_hits and tracker_simhits is named, and checked on both sides (v22 codes in the reference, Release 1
+codes in the candidate), every other column must be identical. Contracts regenerated (notes, `schema_version`).
+D15 (2026-12-06): `pfos.goodness_of_pid` is dropped (Pandora sets no such quantity; 0 for every PFO in v22). The
+pfos contract no longer has the field and names it under `dropped_columns`; `schema` fails a shard that holds it or
+whose footer key `dropped_columns` does not name it; `identity` takes `dropped=checks.V23_DROPPED_VS_V22` (the column
+must be absent from the candidate and 0 in the reference); the released endpoint fails if the source goodnessOfPID
+is not 0.
+
+D16 (2026-12-06): the six tracker_hits angle columns are dropped (ATLAS dump features, not defined for ODD hits):
+out of the tracker_hits contract and named under its `dropped_columns`; `tracker_columns` no longer reads them;
+`V23_DROPPED_VS_V22` names them for a comparison of packaged tables, `V23_NATIVE_DROPPED_VS_V22` (goodness_of_pid
+only) is for per-run tables, where the image still writes the six columns as 0. New contract `tracker_surfaces`
+and check `tracker_surfaces` for the version's geometry table (`geometry/tracker_surfaces/`, one file): footer,
+unique surface key, Release 1 detector code, orthonormal right-handed frame, positive thickness, pitch and cell
+counts, every surface of the chunk's tracker hits and simhits present, no cluster larger than its surface. It runs
+with chunk 0. Self-test: 219 cases pass; 23 digested verifier files.

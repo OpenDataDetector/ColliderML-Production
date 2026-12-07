@@ -79,7 +79,7 @@ VERIFY = "verify"               # budgeted verification stage (unit = release ch
 TERMINAL_STATES = {"COMPLETED", "FAILED", "CANCELLED", "TIMEOUT", "OUT_OF_MEMORY", "NODE_FAIL", "BOOT_FAIL",
                    "DEADLINE", "PREEMPTED", "REVOKED"}
 # published next to parquet/ (VERIFICATION_PLAN_v3_1 public contents): the dataset card, the configs, the marker
-PUBLIC_META = ("README.md", "configs", rp.MARKER)
+PUBLIC_META = ("README.md", "configs", "geometry", rp.MARKER)   # geometry: the tracker_surfaces table (D16)
 
 
 # ------------------------------------------------------------------------------------------------ helpers

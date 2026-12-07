@@ -1,0 +1,154 @@
+{
+ "object": "tracker_surfaces",
+ "status": "draft",
+ "schema_version": "colliderml-release2-v23.1",
+ "fields": [
+  {
+   "name": "volume_id",
+   "type": "uint8",
+   "nullable": false,
+   "unit": "",
+   "note": "key (volume_id, layer_id, surface_id) as in tracker_hits and tracker_simhits"
+  },
+  {
+   "name": "layer_id",
+   "type": "uint16",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "surface_id",
+   "type": "uint32",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "detector",
+   "type": "uint8",
+   "nullable": false,
+   "unit": "",
+   "note": "Release 1 code of the hit's volume_id: 0 pixel neg endcap (16), 1 pixel barrel (17), 2 pixel pos endcap (18), 3 short strip neg endcap (23), 4 short strip barrel (24), 5 short strip pos endcap (25), 6 long strip neg endcap (28), 7 long strip barrel (29), 8 long strip pos endcap (30)"
+  },
+  {
+   "name": "cx",
+   "type": "double",
+   "nullable": false,
+   "unit": "mm",
+   "note": "surface centre (local origin), global"
+  },
+  {
+   "name": "cy",
+   "type": "double",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "cz",
+   "type": "double",
+   "nullable": false,
+   "unit": "mm",
+   "note": ""
+  },
+  {
+   "name": "ux",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": "unit vector of the loc0 axis, global"
+  },
+  {
+   "name": "uy",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "uz",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "vx",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": "unit vector of the loc1 axis, global"
+  },
+  {
+   "name": "vy",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "vz",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "nx",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": "unit normal, n = u x v"
+  },
+  {
+   "name": "ny",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "nz",
+   "type": "double",
+   "nullable": false,
+   "unit": "",
+   "note": ""
+  },
+  {
+   "name": "thickness",
+   "type": "double",
+   "nullable": false,
+   "unit": "mm",
+   "note": "sensor thickness of the digitisation; > 0"
+  },
+  {
+   "name": "pitch0",
+   "type": "double",
+   "nullable": false,
+   "unit": "mm",
+   "note": "cell width along loc0; > 0"
+  },
+  {
+   "name": "pitch1",
+   "type": "double",
+   "nullable": false,
+   "unit": "mm",
+   "note": "cell width along loc1 (long strips: the strip length); > 0"
+  },
+  {
+   "name": "n_cells0",
+   "type": "uint32",
+   "nullable": false,
+   "unit": "",
+   "note": "cells along loc0; > 0"
+  },
+  {
+   "name": "n_cells1",
+   "type": "uint32",
+   "nullable": false,
+   "unit": "",
+   "note": "cells along loc1; > 0"
+  }
+ ]
+}

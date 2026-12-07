@@ -1,6 +1,10 @@
 {
  "object": "pfos",
  "status": "draft",
+ "schema_version": "colliderml-release2-v23.1",
+ "dropped_columns": {
+  "goodness_of_pid": "dropped in v23 (Daniel 2026-12-06, D15): Pandora sets no such quantity; k4GaudiPandora never fills the edm4hep goodnessOfPID field, and the column was 0 for every PFO in v22."
+ },
  "fields": [
   {
    "name": "event_id",
@@ -57,13 +61,6 @@
    "nullable": true,
    "unit": "GeV",
    "note": ""
-  },
-  {
-   "name": "goodness_of_pid",
-   "type": "list<element: float>",
-   "nullable": true,
-   "unit": "",
-   "note": "not filled by k4GaudiPandora (0)"
   },
   {
    "name": "cluster_ids",
