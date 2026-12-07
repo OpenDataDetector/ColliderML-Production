@@ -154,6 +154,7 @@ def _check_and_write(a, c, vdir) -> int:
             f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s:07d}-{e:07d}.parquet")
             per_chunk[(s, e)].add(f)
             expected_files.add(f)
+    admitted = admitted_shas(a)         # the launch record is read once, not once per chunk
     for i, (s, e) in enumerate(windows):
         recs = sorted(glob.glob(str(pdir / f"chunk{i}_attempt*.json")), key=attempt_no)
         if not recs:
@@ -164,7 +165,7 @@ def _check_and_write(a, c, vdir) -> int:
             problems.append(f"chunk {i}: latest attempt {attempt_no(recs[-1])} is {last.get('status')}/"
                             f"{last.get('return_code')}; resolve it before finalizing")
             continue
-        if (last.get("git") or {}).get("sha") not in admitted_shas(a):
+        if (last.get("git") or {}).get("sha") not in admitted:
             problems.append(f"chunk {i}: accepted attempt ran {(last.get('git') or {}).get('sha')}, not the approved SHA"
                             f" (nor a reuse the launch record admits)")
         man = last.get("container_record") or {}

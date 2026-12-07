@@ -131,7 +131,10 @@ def test_v23_release_rehash_receipt(camp, capsys):
     assert vc.rehash_problems(rec, CAMP, receipt, got) == [] and got["sha256"] == rp.sha256_file(receipt)
     other = json.loads(json.dumps(rec)); other["digest"] = "0" * 64
     assert vc.rehash_problems(other, CAMP, receipt), "a receipt of another launch record"
-    ro(camp.v1 / "runs" / "1" / "edm4hep.root", "bit rot")
+    f = camp.v1 / "runs" / "0" / "edm4hep.root"          # same size and mtime, other bytes: a second re-hash reads them
+    st, data = os.stat(f), f.read_bytes()
+    os.chmod(f, 0o644); f.write_bytes(bytes([data[0] ^ 1]) + data[1:]); os.chmod(f, stat.S_IMODE(st.st_mode))
+    os.utime(f, ns=(st.st_atime_ns, st.st_mtime_ns))
     assert vc.rehash(rec, CAMP, workers=2) == 1
     assert any("differ from the launch record" in x for x in vc.rehash_problems(rec, CAMP, receipt))
     assert list(receipt.parent.glob(f"{vc.REHASH_NAME}.superseded.*")), "the earlier receipt was moved aside"

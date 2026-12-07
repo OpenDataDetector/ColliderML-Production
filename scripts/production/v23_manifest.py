@@ -22,7 +22,6 @@ import os
 import shlex
 import stat
 import sys
-import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
@@ -112,21 +111,20 @@ def hash_files(paths, journal: str, workers: int = 32, shard: tuple[int, int] = 
     out = {p: done[p] for p in mine if p not in todo_set}
     jpath = journal if n == 1 else f"{journal}.{i}of{n}"
     Path(jpath).parent.mkdir(parents=True, exist_ok=True)
-    errors, lock = [], threading.Lock()
+    errors = []
     log(f"hash: {len(mine)} file(s) in shard {i}/{n}, {len(out)} already in the journal, {len(todo)} to read "
         f"({sum(os.path.getsize(p) for p in todo if os.path.exists(p)) / 1e12:.3f} TB) with {workers} worker(s)")
     with open(jpath, "a") as jf, ThreadPoolExecutor(max(1, workers)) as ex:
         futs = [ex.submit(hash_one, p) for p in todo]
         for k, fut in enumerate(as_completed(futs), 1):
-            e = fut.result()
-            with lock:
-                if "error" in e:
-                    errors.append(f"{e['path']}: {e['error']}")
-                else:
-                    out[e["path"]] = e
-                    jf.write(json.dumps(e, sort_keys=True) + "\n")
-                    jf.flush()
-                    os.fsync(jf.fileno())
+            e = fut.result()        # results are consumed by this thread only
+            if "error" in e:
+                errors.append(f"{e['path']}: {e['error']}")
+            else:
+                out[e["path"]] = e
+                jf.write(json.dumps(e, sort_keys=True) + "\n")
+                jf.flush()
+                os.fsync(jf.fileno())
             if k % 100 == 0:
                 log(f"hash: {k}/{len(todo)}")
     return {"entries": out, "hashed": len(todo) - len(errors), "reused": len(mine) - len(todo), "errors": errors}

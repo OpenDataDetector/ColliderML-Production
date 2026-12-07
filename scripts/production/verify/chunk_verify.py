@@ -924,7 +924,11 @@ def release_check(campaign, ref_version_dir, cand_version_dir, run_size, release
     cand_real = {os.path.realpath(f) for f in inputs if f.startswith(str(cand_version_dir).rstrip("/") + "/")}
     if ref_real & cand_real:
         r.fail(f"{len(ref_real & cand_real)} table(s) read on both sides (self-comparison)")
-    # a hard-linked or copied tracks table is the same reconstruction on both sides
+    def _ids(paths):                     # a hard link has another realpath but the same device and inode
+        return {(st.st_dev, st.st_ino) for st in (os.stat(f) for f in paths if os.path.exists(f))}
+    if ref_real != cand_real and _ids(ref_real) & _ids(cand_real):
+        r.fail("a table is the same file on both sides (hard link; self-comparison)")
+    # a copied tracks table is the same reconstruction on both sides
     def _track_sha(vd):
         pre = str(vd).rstrip("/") + "/"
         return {h for f, h in inputs.items() if f.startswith(pre) and Path(f).parent.name == "tracks"}

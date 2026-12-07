@@ -464,6 +464,10 @@ def test_b_parent_sha_substitution_and_pinned_generation(mini, tmp_path):
     bad[str(rd[0] / "edm4hep.root")]["sha256"] = "0" * 64
     _rec_file(pd, "chunk1", 2, container_record={"start_event": 3, "end_event": 5, "inputs": bad, "outputs": {}})
     assert any("differs from the frozen parent" in x for x in vc.audit_unit(rec, cr, "package_parquet", 1, set(), {}))
+    for e in bad.values():          # the packager stats the Geant4 file without hashing it: still the frozen parent
+        e.pop("sha256") if e["realpath"].endswith("edm4hep.root") else None
+    _rec_file(pd, "chunk1", 3, container_record={"start_event": 3, "end_event": 5, "inputs": bad, "outputs": {}})
+    assert vc.audit_unit(rec, cr, "package_parquet", 1, set(), {}) == []
     # concurrent upstream replacement: the consumer pinned the old inode; the new accepted generation has other bytes
     run = tmp_path / "r" / "runs" / "3"
     run.mkdir(parents=True)

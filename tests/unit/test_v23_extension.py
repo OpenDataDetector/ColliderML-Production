@@ -156,7 +156,7 @@ def test_release1_tables_are_part_of_the_reference_manifest(tmp_path, monkeypatc
     os.chmod(c.record, 0o600); c.record.unlink()
     os.chmod(files[0], 0o660)                    # a writable Release 1 table is refused
     rc, _ = c.freeze()
-    assert rc == 1 and "Release 1 tables" in capsys.readouterr().out
+    assert rc == 1 and "reco.tracks.events0-3.parquet" in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------------------------------------ produced truth

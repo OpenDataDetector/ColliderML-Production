@@ -128,7 +128,7 @@ def mode_problems(st, what: str) -> list[str]:
     """A control file (authorization, launch record) is a regular file, mode 0440 or stricter."""
     if not stat.S_ISREG(st.st_mode):
         return [f"{what} is not a regular file"]
-    if stat.S_IMODE(st.st_mode) & 0o337:
+    if stat.S_IMODE(st.st_mode) & ~0o440:
         return [f"{what} has mode {stat.S_IMODE(st.st_mode):04o}: it must be read-only, 0440 or stricter"]
     return []
 
@@ -726,42 +726,35 @@ def spec_input_files(spec: dict) -> dict:
 
 def reference_manifest_record(rec: dict, spec: dict, manifest: str | None, production: bool) -> tuple[dict | None, list[str]]:
     """The reference manifest bound into the record: every reference table in it, unchanged on disk and (production)
-    read-only. Returns ({"sha256", "path", "n_files", "files": realpath -> {size, mtime_ns, sha256}}, problems)."""
+    read-only. Returns ({"sha256", "path", "n_files", "files": realpath -> {size, mtime_ns, sha256},
+    "campaigns": campaign -> its reference files}, problems)."""
     if not manifest:
         need = production and (rec.get("tracking_reference") or rec.get(EXT_KEY))
         return None, ["a production freeze needs --reference-manifest"] if need else []
     man, sha, probs = vm.load_manifest(manifest, "reference")
     if probs:
         return None, probs
-    files, keep = man["files"], {}
+    files, keep, per = man["files"], {}, {}
     for cname, cr in rec["campaigns"].items():
-        tref = (rec.get("tracking_reference") or {}).get(cname)
-        if not tref:
-            continue
-        runs = sorted(set(reference_runs(spec, cname, cr["run_size"], cr["release_events"]))
-                      | set((rec.get("frozen_tracking_sample") or {}).get(cname) or []))
-        empty = [(r, o) for r in runs for o in TB_OBJECTS
-                 if not tracking_reference_files(tref["version_dir"], [r], objects=(o,))]
-        if empty:
-            probs.append(f"{cname}: reference runs without a table: {empty[:3]} ({len(empty)} run/object pair(s))")
-        want = [os.path.realpath(f) for f in tracking_reference_files(tref["version_dir"], runs)]
+        tref, ea, want = (rec.get("tracking_reference") or {}).get(cname), ext_settings(rec, cname), []
+        if tref:
+            runs = sorted(set(reference_runs(spec, cname, cr["run_size"], cr["release_events"]))
+                          | set((rec.get("frozen_tracking_sample") or {}).get(cname) or []))
+            empty = [(r, o) for r in runs for o in TB_OBJECTS
+                     if not tracking_reference_files(tref["version_dir"], [r], objects=(o,))]
+            if empty:
+                probs.append(f"{cname}: reference runs without a table: {empty[:3]} ({len(empty)} run/object pair(s))")
+            want = [os.path.realpath(f) for f in tracking_reference_files(tref["version_dir"], runs)]
+            for f, h in (tref.get("inputs_sha256") or {}).items():
+                m = files.get(os.path.realpath(f))
+                if h is not None and m is not None and m["sha256"] != h:
+                    probs.append(f"{cname}: {f} hashed at freeze differs from the reference manifest")
+        if ea and ea.get("release1"):
+            want += [os.path.realpath(f) for f in ext_release1_files(ea, cr["chunk_size"], cr["release_events"])]
         probs += vm.manifest_file_problems(files, want, production, f"{cname} reference")
-        for f, h in (tref.get("inputs_sha256") or {}).items():
-            m = files.get(os.path.realpath(f))
-            if h is not None and m is not None and m["sha256"] != h:
-                probs.append(f"{cname}: {f} hashed at freeze differs from the reference manifest")
+        per[cname] = sorted(set(want))
         keep.update({f: files[f] for f in want if f in files})
-    for cname, cr in rec["campaigns"].items():
-        ea = ext_settings(rec, cname)
-        if not ea or not ea.get("release1"):
-            continue
-        r1 = [os.path.realpath(f) for f in ext_release1_files(ea, cr["chunk_size"], cr["release_events"])]
-        absent = [f for f in r1 if not os.path.isfile(f)]
-        if absent:
-            probs.append(f"{cname}: {len(absent)} Release 1 table(s) of {EXT_KEY} absent, e.g. {absent[0]}")
-        probs += vm.manifest_file_problems(files, r1, production, f"{cname} Release 1 tables")
-        keep.update({f: files[f] for f in r1 if f in files})
-    return {"sha256": sha, "path": os.path.abspath(manifest), "n_files": len(keep), "files": keep}, probs
+    return {"sha256": sha, "path": os.path.abspath(manifest), "n_files": len(keep), "files": keep, "campaigns": per}, probs
 
 
 def apply_input_manifest(rec: dict, manifest: str | None, production: bool) -> tuple[dict | None, list[str]]:
@@ -1596,7 +1589,8 @@ def audit_unit(rec: dict, cr: dict, stage: str, unit: int, jobs, cache: dict) ->
         elif kind[0] == "parent":
             f = _parent_entry(cr, real, [kind[2]])
             if f is None or any(meta.get(k) != f[k] for k in ("size", "inode", "mtime_ns")) or \
-                    ("sha256" in f and meta.get("sha256") != f["sha256"]):
+                    ("sha256" in f and (kind[1] != SIM_INPUT or "sha256" in meta) and meta.get("sha256") != f["sha256"]):
+                # the packager stats the Geant4 file; digitization and reco_tables compare its bytes with the frozen sha256
                 probs.append(f"chunk {unit}: parent {path} differs from the frozen parent")
         else:
             pe, who = producer_entry(real, kind[2], [kind[1]])
@@ -1873,6 +1867,8 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
     objs = set(cr["objects"])
     if objs & {"tracks", "truth_tracks"}:
         mand |= {"shared_hits", "track_numeric_d6"}
+    if objs & {"tracker_hits", "tracker_simhits"}:
+        mand |= {"tracker_columns"} | ({"tracker_surfaces"} if i == 0 else set())
     if "vertices" in objs:
         mand |= {"vertices_content", "vertex_links_vs_source", "vertex_link_event_coverage", "vertices_vs_ntuple",
                  "vertex_truth_links"}
@@ -2156,6 +2152,8 @@ def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool,
             probs.append(f"block {k}: {r['check']} counts {r.get('expected')} tests, lists {len(tested)}")
         if any((x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and abs(x["z"]) <= zc) for x in tested):
             probs.append(f"block {k}: a test row contradicts the pass rule")
+        if r.get("pass") is True and any(x["status"] == "fail" for x in tested):
+            probs.append(f"block {k}: {r['check']} passes with a failing test row")
     if not is_ref and sum(len((r.get("info") or {}).get("tests") or []) for r in results[1:]) != \
             (results[1].get("thresholds") or {}).get("n_tests"):
         probs.append(f"block {k}: the two families do not list every test")
@@ -2270,8 +2268,9 @@ def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[st
         if why:
             return [f"{stage}: {len(outside)} unit(s) outside the reference and first blocks (e.g. {outside[0]}) wait for "
                     f"the acceptance of block {k}: {why[0]}"]
-    failed = []
-    for f in sorted(ext_paths(cr, 0)[0].parent.glob("block[0-9][0-9][0-9][0-9].json")):
+    vd = ext_paths(cr, 0)[0].parent
+    failed = [f.name for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))]   # an unfinished check stops too
+    for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].json")):
         try:
             if json.loads(f.read_text()).get("all_pass") is not True:
                 failed.append(f.name)
@@ -2330,11 +2329,15 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
            "--block", str(k), "--summary-out", str(summary), "--workers", str(workers), "--out", str(out)]
     if k != ea["reference_block"]:
         cmd += ["--reference-summary", str(ext_paths(cr, ea["reference_block"])[1])]
+    marker = out.with_suffix(".incomplete")      # removed only when the new report binds and passes
+    marker.touch()
     with open(log, "w") as fh:
         fh.write(" ".join(cmd) + "\n")
         fh.flush()
         rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT).returncode
     why = extension_block_problems(rec, cname, k, None, jobs)
+    if rc == 0 and not why:
+        marker.unlink()
     print(f"extension-block {cname} {k}: verifier rc {rc}, report "
           f"{'bound and passing' if not why else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and not why) else 1
@@ -2502,6 +2505,21 @@ def _meta_files(v: Path, finalized: bool) -> tuple[dict, list[str]]:
     return out, probs
 
 
+def geometry_problems(rec, cr, jobs) -> list[str]:
+    """geometry/ holds exactly the table chunk 0 recorded, made from run 0's accepted tracker_surfaces.csv."""
+    g = ((unit_state(rec, cr, "package_parquet", 0, jobs).get("rec") or {}).get("container_record") or {}).get("geometry")
+    files = [os.path.realpath(f) for f in _tree_files(Path(cr["version_dir"]) / "geometry")]
+    if not g:
+        return [] if not files else ["geometry/ holds files chunk 0 did not record"]
+    if files != [os.path.realpath(g["path"])] or sha256_file(g["path"]) != g["sha256"]:
+        return [f"geometry/ is not exactly the table chunk 0 wrote ({g['path']})"]
+    d = unit_state(rec, cr, "digitization", 0, jobs)
+    src = [e for e in (d.get("rec") or {}).get("outputs") or [] if e.get("path") == "tracker_surfaces.csv"]
+    if not src or src[0].get("sha256") != g.get("source_sha256"):
+        return ["the geometry table was not made from run 0's accepted tracker_surfaces.csv"]
+    return []
+
+
 def release_problems(rec, cname, verification_dir, decision_files, jobs_n, finalized: bool = True) -> tuple[list, dict]:
     """Every release condition (inventory, and the finalizer before it writes its marker). Returns (problems, data
     for the manifest)."""
@@ -2530,6 +2548,7 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
                 why = _current(e, v / "runs" / str(u))
                 if why:
                     probs.append(f"{stage} {u}: {why}")
+    probs += geometry_problems(rec, cr, jobs)
     chunks = units_of(cr, "package_parquet")
     produced = {}
     for i in chunks:
@@ -2610,6 +2629,9 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
             probs.append("release-wide reductions were computed from other summaries than these chunks'")
         if (d.get("meta") or {}).get("verifier_sha256") != rec["verifier"]["digests"]:
             probs.append("release-wide reductions ran another verifier")
+        mu = [r.get("thresholds", {}).get("mu") for r in d.get("results") or [] if isinstance(r, dict) and r.get("check") == "pileup"]
+        if mu != [PILEUP_MU[cname]]:
+            probs.append(f"release-wide reductions have no pileup check at mu {PILEUP_MU[cname]}")
         ver["release_reductions"] = red_sha
     if rec.get("require_tracking_bound", True):
         tb, got = vd / "tracking_bound.json", {}
@@ -2642,6 +2664,10 @@ TB_OBJECTS = ("particles", "tracker_simhits", "tracker_hits", "tracks")   # the 
 # P5 rules of the verifier (chunk_verify.FROZEN_TRACKING["rule"]): "production" = lower bound of the efficiency change
 # > -0.002 (PU0); "no_significant_loss" = 95% upper bound >= 0 in every conclusive bin (PU200, Daniel 2026-11-29)
 P5_RULES = ("production", "no_significant_loss")
+PILEUP_MU = {"hard_scatter": 0, "full_pileup": 200}
+# the signed D2 fake-rate exceptions (as verify/chunk_verify.py D2_FAKE_BINS)
+D2_FAKE_BINS = {"full_pileup": ("pT[0.7,0.8) |eta|[1.0,2.0)", "pT[0.7,0.8) |eta|[2.0,2.5)", "pT[0.8,1.0) |eta|[1.0,2.0)"),
+                "hard_scatter": ()}
 
 
 def tracking_reference_files(vdir: str, runs: list[int], objects=None) -> list[Path]:
@@ -2837,7 +2863,7 @@ def tracking_release_problems(rec: dict, cname: str, tr: Path, jobs=None, got: d
     if not isinstance(other, list) or not isinstance(d2, list):
         probs.append("the report does not list its P4/P6/P7 findings (gate_details_other, d2_exceptions_used)")
     else:
-        allowed = tuple(f"P6 {b}: fake change" for b in th.get("d2_fake_bins") or [])
+        allowed = tuple(f"P6 {b}: fake change" for b in D2_FAKE_BINS[cname])     # the signed list, not the report's
         outside = [d for d in other if d not in d2 or not str(d).startswith(allowed or ("\0",))]
         if outside:
             probs.append(f"{len(outside)} P4/P6/P7 failure(s) outside the signed exceptions, e.g. {str(outside[0])[:120]}")
@@ -2904,34 +2930,23 @@ def rehash_expected(rec: dict, cname: str) -> dict:
     for m in ((cr.get("truth_base") or {}).get("shards") or {}).values():
         if m.get("sha256"):
             want[m["realpath"]] = m["sha256"]
-    ref = ((rec.get("tracking_reference") or {}).get(cname) or {}).get("version_dir")
-    if ref:
-        pre = os.path.realpath(ref).rstrip("/") + "/"
-        want.update({f: m["sha256"] for f, m in ((rec.get("reference_manifest") or {}).get("files") or {}).items()
-                     if f.startswith(pre)})
-    ea = ext_settings(rec, cname)
-    if ea and ea.get("release1"):
-        man = (rec.get("reference_manifest") or {}).get("files") or {}
-        for f in ext_release1_files(ea, cr["chunk_size"], cr["release_events"]):
-            m = man.get(os.path.realpath(f))
-            if m:
-                want[os.path.realpath(f)] = m["sha256"]
+    man = rec.get("reference_manifest") or {}
+    want.update({f: man["files"][f]["sha256"] for f in (man.get("campaigns") or {}).get(cname, []) if f in man["files"]})
     return want
 
 
-def rehash(rec: dict, cname: str, workers: int, journal: str | None = None, out: str | None = None) -> int:
-    """Full re-hash before a release (decisions 2 and 8): every file of rehash_expected is read again (parallel,
-    resumable through a journal as v23_manifest.py hash) and compared with the launch record. Writes the receipt
-    <verification dir>/input_rehash.json, which release inventory and the finalizer require; an earlier receipt is
-    moved aside first."""
+def rehash(rec: dict, cname: str, workers: int) -> int:
+    """Full re-hash before a release: every file of rehash_expected is read again and compared with the launch
+    record; writes <verification dir>/input_rehash.json (an earlier one is moved aside). The journal only resumes an
+    interrupted re-hash: it is removed once the receipt is written, so the next re-hash reads every byte again."""
     cr = camp(rec, cname)
-    vd = Path(cr.get("verification_dir") or Path(cr["version_dir"]) / "verification")
-    out_p = Path(out) if out else vd / REHASH_NAME
+    out_p = Path(cr.get("verification_dir") or Path(cr["version_dir"]) / "verification") / REHASH_NAME
     out_p.parent.mkdir(parents=True, exist_ok=True)
     if out_p.exists():
         os.rename(out_p, f"{out_p}.superseded.{datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%S')}.{os.getpid()}")
     want = rehash_expected(rec, cname)
-    res = vm.hash_files(sorted(want), journal or str(out_p.with_suffix(".journal")), workers)
+    journal = out_p.with_name(f"input_rehash.{rec['digest'][:16]}.journal")
+    res = vm.hash_files(sorted(want), str(journal), workers)
     bad = [f"{f}: {(res['entries'].get(f) or {}).get('sha256')} != frozen {h}" for f, h in sorted(want.items())
            if (res["entries"].get(f) or {}).get("sha256") != h]
     doc = {"schema": REHASH_SCHEMA, "campaign": cname, "launch_digest": rec["digest"], "n_files": len(want),
@@ -2939,6 +2954,7 @@ def rehash(rec: dict, cname: str, workers: int, journal: str | None = None, out:
            "n_mismatches": len(bad), "errors": res["errors"][:200], "all_match": bool(want) and not bad and not res["errors"],
            "written_utc": datetime.datetime.utcnow().isoformat() + "Z"}
     out_p.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    journal.unlink(missing_ok=True)
     print("\n".join((bad + res["errors"])[:50]))
     print(f"rehash {cname}: {len(want)} file(s), {len(bad)} mismatch(es), {len(res['errors'])} error(s) -> {out_p}")
     return 0 if doc["all_match"] else 1
@@ -3064,8 +3080,16 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
     need |= {"tracking_bound"} if rec.get("require_tracking_bound", True) else set()
     need |= {"tracking_release"} if rec.get("require_tracking_release", False) else set()
     need |= {"input_rehash"} if rec.get("require_release_rehash") else set()
+    need |= {"extension_blocks"} if ext_settings(rec, cname) else set()
     probs = [f"the manifest lacks the verification evidence {k}" for k in sorted(need - set(ver))]
+    if "extension_blocks" in ver:       # every block report again, with the hashes the inventory recorded
+        now = {}
+        probs += [f"extension: {x}" for x in extension_release_problems(rec, cname, now)]
+        if now.get("extension_blocks") != ver["extension_blocks"]:
+            probs.append("extension block reports changed since the inventory")
     for k, h in sorted(ver.items()):
+        if k == "extension_blocks":
+            continue
         f = vd / (names[k] if k in names else f"chunk{k}.json")
         try:
             now = sha256_file(f)
@@ -3361,7 +3385,6 @@ def main(argv=None) -> int:
     p.add_argument("--min-free-inodes", type=int, default=50000)
     p = sub.add_parser("rehash", help="re-hash the inputs and reference tables against the record (resumable)")
     p.add_argument("record"); p.add_argument("--campaign", required=True); p.add_argument("--workers", type=int, default=64)
-    p.add_argument("--journal"); p.add_argument("--out")
     for name, sp in sub.choices.items():
         if name != "freeze":
             sp.add_argument("--launch-digest", help=f"the record digest printed by freeze (default ${DIGEST_ENV})")
@@ -3379,7 +3402,7 @@ def main(argv=None) -> int:
         if probs:
             print("\n".join(probs))
             return 1
-        return rehash(rec, a.campaign, a.workers, a.journal, a.out)
+        return rehash(rec, a.campaign, a.workers)
     if a.cmd == "check":
         probs = check(rec, images=not a.no_images)
         print("\n".join(probs) or f"launch record {rec['digest']}: live identity ok")
