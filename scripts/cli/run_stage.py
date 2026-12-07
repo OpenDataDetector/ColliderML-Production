@@ -575,7 +575,7 @@ def main():
     # snapshots, directories, logs); Codex re-review finding 6
     import run_provenance as _rp
     for _c in configs:
-        _err = _rp.provenance_required_error(_c)
+        _err = _rp.provenance_required_error(_c) or _rp.launch_record_error(_c)   # r9 H4: pinned launch record
         if _err:
             logger.error(_err)
             sys.exit(7)

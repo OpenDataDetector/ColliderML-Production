@@ -5,9 +5,14 @@ Every production action reads one FROZEN launch record (``freeze``). Units, chun
 each unit consumes are enumerated here from the record's numbers (run size, run count, release size, chunk
 size), independently of the stage code, and compared with what the attempt records and chunk manifests say.
 
-  freeze       SPEC.yaml --out LAUNCH.json [--authorization AUTH.json]
-               write the launch record (exclusive create; never overwritten); AUTH.json (outside the repo) names
-               the authorized commit and the approved decision records
+  freeze       SPEC.yaml --out LAUNCH.json [--authorization AUTH.json --authorization-sha256 H]
+               [--reference-manifest M --input-manifest M]
+               write the launch record (exclusive create; never overwritten); AUTH.json (outside the repo, mode 0440
+               or stricter, read once, sha256 H) names the authorized commit and the approved decision records; the
+               manifests (v23_manifest.py hash / seal) bind the tracking reference tables and the Release 1 Geant4
+               inputs by sha256 (both required for a production root). Prints the record digest.
+  Every command below takes --launch-digest D (or COLLIDERML_LAUNCH_DIGEST): the digest freeze printed. It is
+  required for a production record and must equal the record's; dispatch passes it on to every worker.
   check        LAUNCH.json                     record digest and live identity (git, env_setup, configs, images, verifier)
   expect       LAUNCH.json [--campaign C]      expected units per stage and the contributors of every chunk
   status       LAUNCH.json --campaign C --stage S [--units ...]
@@ -26,6 +31,8 @@ size), independently of the stage code, and compared with what the attempt recor
                and the per-unit dispatch rule before any write)
   verify-chunk LAUNCH.json --campaign C --chunk K     (one chunk with the frozen verifier and arguments)
   release      {preflight,inventory,publish,verify-bytes,rollback} LAUNCH.json --campaign C ...
+  rehash       LAUNCH.json --campaign C [--workers N]   full re-hash of the Release 1 inputs and reference tables
+               against the record before a release (resumable; writes <verification dir>/input_rehash.json)
 
 Exit status: 0 when the requested condition holds, 1 when it does not (the reasons are printed), 2 on usage
 errors. Nothing writes into a version directory except reconcile --apply and the release steps.
@@ -40,6 +47,7 @@ import json
 import os
 import re
 import socket
+import stat
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
@@ -51,6 +59,8 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "cli"))
 import attempt_isolation  # noqa: E402
 import run_provenance as rp  # noqa: E402
+sys.path.insert(0, str(REPO / "scripts" / "production"))
+import v23_manifest as vm  # noqa: E402
 
 
 def _load_seed_settings():
@@ -95,11 +105,45 @@ def record_digest(rec: dict) -> str:
     return hashlib.sha256(canonical({k: v for k, v in rec.items() if k != "digest"})).hexdigest()
 
 
+def read_once(path) -> tuple[bytes, str]:
+    """(bytes, sha256 of those bytes) from ONE read (r9 H2, H11): whatever is parsed afterwards is parsed from the
+    bytes that were hashed, so a replacement between two reads cannot make a hash describe other content."""
+    b = Path(path).read_bytes()
+    return b, hashlib.sha256(b).hexdigest()
+
+
+def json_once(path) -> tuple[dict, str]:
+    b, h = read_once(path)
+    return json.loads(b), h
+
+
 def stat_of(p) -> dict:
     real = os.path.realpath(p)
     st = os.stat(real)
+    mode = stat.S_IMODE(st.st_mode)
+    # writable: ANY write bit (r9 H6: 0464 is not protected); owner_writable is kept for records frozen before r10
     return {"realpath": real, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino,
-            "owner_writable": bool(st.st_mode & 0o200)}
+            "mode": mode, "writable": bool(mode & 0o222), "owner_writable": bool(mode & 0o200)}
+
+
+def _writable(m: dict) -> bool:
+    return bool(m.get("writable", m.get("owner_writable")))
+
+
+READ_ONLY_MASK = 0o337      # every bit outside 0440: a control file must be 0440 or stricter
+
+
+def read_only_problems(path, what: str) -> list[str]:
+    """A control file (authorization, launch record) is a regular file with mode 0440 or stricter."""
+    try:
+        st = os.lstat(path)
+    except OSError as e:
+        return [f"{what} {path}: {e}"]
+    if not stat.S_ISREG(st.st_mode):
+        return [f"{what} {path} is not a regular file (a link is refused)"]
+    if stat.S_IMODE(st.st_mode) & READ_ONLY_MASK:
+        return [f"{what} {path} has mode {stat.S_IMODE(st.st_mode):04o}: it must be read-only, 0440 or stricter"]
+    return []
 
 
 def chunk_window(i: int, chunk: int, release: int) -> tuple[int, int]:
@@ -120,13 +164,48 @@ def contributors(i: int, chunk: int, release: int, run_size: int) -> list[dict]:
     return out
 
 
-def load_record(path) -> dict:
-    rec = json.loads(Path(path).read_text())
+DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"            # the pinned launch record digest (dispatch exports it)
+AUTH_SHA_ENV = "COLLIDERML_AUTHORIZATION_SHA256"   # the one authorization sha256 (dispatch passes it on)
+
+
+def pinned_digest(cli_value: str | None = None) -> str | None:
+    """The independent pin of the launch record (r9 H1): --launch-digest, else COLLIDERML_LAUNCH_DIGEST."""
+    return cli_value or os.environ.get(DIGEST_ENV) or None
+
+
+def load_record(path, expect_digest: str | None = None) -> dict:
+    """The launch record, read once. Its embedded digest must verify (an edit is detected) AND, when a pin is given
+    (--launch-digest or COLLIDERML_LAUNCH_DIGEST, r9 H1), equal the pin: a replacement record with a recomputed
+    digest has another digest than the one printed at freeze and passed on by dispatch. COLLIDERML_AUTHORIZATION_SHA256
+    (exported by dispatch) must equal the record's authorization sha256 (r9 H2)."""
+    raw, _ = read_once(path)
+    rec = json.loads(raw)
     if rec.get("schema") != SCHEMA:
         raise SystemExit(f"{path}: not a {SCHEMA} launch record")
     if record_digest(rec) != rec.get("digest"):
         raise SystemExit(f"{path}: digest mismatch (the launch record was edited after freezing)")
+    pin = pinned_digest(expect_digest)
+    if pin and rec["digest"] != pin:
+        raise SystemExit(f"{path}: digest {rec['digest']} is not the pinned launch record digest {pin} "
+                         "(--launch-digest / COLLIDERML_LAUNCH_DIGEST); refusing")
+    auth_pin = os.environ.get(AUTH_SHA_ENV)
+    if auth_pin and rec.get("authorization_sha256") != auth_pin:
+        raise SystemExit(f"{path}: authorization sha256 {rec.get('authorization_sha256')} is not the one dispatch "
+                         f"passed on ({auth_pin}); refusing")
     return rec
+
+
+def record_pin_problems(rec: dict, path, pin: str | None) -> list[str]:
+    """r9 H1: a production record is used only with its pinned digest (given by the operator from the freeze output,
+    passed on to every worker by dispatch) and from a read-only file (0440 or stricter)."""
+    if not is_production_record(rec):
+        return []
+    probs = []
+    if not pinned_digest(pin):
+        probs.append("a production launch record needs its pinned digest (--launch-digest D or "
+                     f"{DIGEST_ENV}=D, the digest printed by freeze); refusing")
+    probs += read_only_problems(path, "launch record")
+    return probs
 
 
 def camp(rec, c) -> dict:
@@ -238,7 +317,7 @@ def _truth_base(cs: dict, require_protected: bool) -> tuple[dict | None, list[st
         return str(f), stat_of(f) | {"sha256": sha256_file(f)}
     with ThreadPoolExecutor(16) as ex:
         shards = dict(ex.map(one, files))
-    if require_protected and any(m["owner_writable"] for m in shards.values()):
+    if require_protected and any(_writable(m) for m in shards.values()):
         probs.append(f"truth_base {d}: a shard is writable (not protected)")
     return {"object": tb["object"], "dir": str(d), "shards": shards}, probs
 
@@ -269,49 +348,150 @@ def repo_path(p) -> Path:
     return p if p.is_absolute() else REPO / p
 
 
+POLICY_FLAGS = {"require_tracking_bound": True, "require_tracking_release": False}   # spec key -> default
+
+
+def flag_problems(spec: dict) -> list[str]:
+    """r9 H5: a policy flag is a literal YAML true or false. 0, null, "false" and the like are refused before
+    anything is frozen (bool() of them would silently switch a gate)."""
+    probs = []
+    for k in POLICY_FLAGS:
+        if k in spec and not isinstance(spec[k], bool):
+            probs.append(f"{k} = {spec[k]!r}: must be a literal true or false")
+    for cname, cs in (spec.get("campaigns") or {}).items():
+        if "require_protected_parents" in (cs or {}) and not isinstance(cs["require_protected_parents"], bool):
+            probs.append(f"{cname}: require_protected_parents = {cs['require_protected_parents']!r}: must be a "
+                         "literal true or false")
+    return probs
+
+
 def rehearsal_relaxations(spec: dict) -> list[str]:
-    """The rehearsal-only settings a spec uses (REHEARSAL_ONLY); a production freeze refuses every one."""
+    """The rehearsal-only settings a spec uses (REHEARSAL_ONLY); a production freeze refuses every one. A production
+    gate must be the literal True (r9 H5): any other value, of any type, counts as relaxed."""
     out = []
     if spec.get("accepted_shas"):
         out.append("accepted_shas")
-    if spec.get("require_tracking_bound") is False:
-        out.append("require_tracking_bound: false")
-    if not spec.get("require_tracking_release"):
+    if spec.get("require_tracking_bound", True) is not True:
+        out.append(f"require_tracking_bound: {spec.get('require_tracking_bound')!r} (not true)")
+    if spec.get("require_tracking_release") is not True:
         out.append("require_tracking_release not true")
     for cname, cs in (spec.get("campaigns") or {}).items():
         if cs.get("unit_ranges"):
             out.append(f"{cname}: unit_ranges")
-        if cs.get("require_protected_parents") is False:
-            out.append(f"{cname}: require_protected_parents: false")
+        if cs.get("require_protected_parents", True) is not True:
+            out.append(f"{cname}: require_protected_parents: {cs.get('require_protected_parents')!r} (not true)")
     return out
 
 
+def campaign_destinations(cr: dict) -> list[str]:
+    """Every directory a campaign's stages, verification and release steps write into (r9 H3)."""
+    v = Path(cr.get("version_dir", ""))
+    out = [str(v)] + [str(v / x) for x in ("runs", "parquet", "provenance", ".attempts", "logs")]
+    out.append(str(cr.get("verification_dir") or v / "verification"))
+    return out
+
+
+def record_destinations(rec: dict) -> list[str]:
+    out = []
+    for cr in (rec.get("campaigns") or {}).values():
+        out += campaign_destinations(cr)
+    ledger = (rec.get("budget") or {}).get("ledger")
+    if ledger:
+        out.append(str(ledger))
+    return out
+
+
+def is_production_record(rec: dict) -> bool:
+    """r9 H3: a record is a production record when ANY destination it writes to lies under a production root, by
+    its path or by where it resolves (a runs/ child or a verification dir that points into production counts)."""
+    return any(under_production_root(d) for d in record_destinations(rec))
+
+
 def production_record_problems(rec: dict) -> list[str]:
-    """C4: a launch record for a production root must be a production freeze with an authorization (its mode,
-    authorization and authorization sha256 recorded). Records frozen before r8 have no mode: they count as
-    rehearsal records and are refused for production roots."""
-    if not any(under_production_root(cr.get("version_dir", "")) for cr in (rec.get("campaigns") or {}).values()):
+    """C4, r9 H1/H3: a launch record with any destination under a production root must be a production freeze: mode,
+    a complete authorization and its sha256, the bound launch spec, every release gate literally true, no rehearsal
+    relaxation, the reference manifest and the Release 1 input digests. The embedded digest alone cannot prove
+    this (it is stored in the file it covers), so the content is checked here on every use. Records frozen before
+    r8 have no mode: they count as rehearsal records and are refused for production roots."""
+    if not is_production_record(rec):
         return []
     probs = []
     if rec.get("mode") != "production":
         probs.append(f"launch record mode {rec.get('mode')!r}: a production staging root needs a production freeze")
-    if not rec.get("authorization") or not rec.get("authorization_sha256"):
+    auth = rec.get("authorization") or {}
+    if not auth or not rec.get("authorization_sha256"):
         probs.append("launch record without an authorization: a production staging root needs one")
-    elif (rec.get("authorization") or {}).get("purpose") != "production":
-        probs.append(f"authorization purpose {(rec.get('authorization') or {}).get('purpose')!r} is not 'production'")
+    else:
+        if auth.get("purpose") != "production":
+            probs.append(f"authorization purpose {auth.get('purpose')!r} is not 'production'")
+        if not re.fullmatch(r"[0-9a-f]{64}", str(rec.get("authorization_sha256"))):
+            probs.append("authorization sha256 is not a sha256")
+        if auth.get("approved_sha") != rec.get("approved_sha"):
+            probs.append("the authorization's approved_sha is not the record's approved_sha")
+        for k in ("authorized_by", "date"):
+            if not auth.get(k):
+                probs.append(f"authorization without {k}")
+    for k in ("require_tracking_bound", "require_tracking_release", "require_release_rehash"):
+        if rec.get(k) is not True:
+            probs.append(f"{k} is {rec.get(k)!r}: a production record needs it true")
+    if any((rec.get("accepted_shas") or {}).values()):
+        probs.append("accepted_shas: a production record admits only the approved SHA")
+    ls = rec.get("launch_spec") or {}
+    if not ls.get("sha256") or ls.get("tracked") is not True:
+        probs.append("launch record without a tracked, hashed launch spec")
+    if not rec.get("approved_decision_records"):
+        probs.append("launch record without approved decision records")
+    for cname, cr in (rec.get("campaigns") or {}).items():
+        if cr.get("unit_ranges"):
+            probs.append(f"{cname}: unit_ranges (a subset of the units) in a production record")
+        if cr.get("require_protected_parents") is not True:
+            probs.append(f"{cname}: require_protected_parents is {cr.get('require_protected_parents')!r}")
+        if (rec.get("tracking_reference") or {}).get(cname) and not (rec.get("reference_manifest") or {}).get("files"):
+            probs.append(f"{cname}: no reference manifest (freeze --reference-manifest)")
+        if SIM_INPUT in (cr.get("parent_names") or []):
+            nohash = [r for r, ps in (cr.get("parents") or {}).items()
+                      if not all(f.get("sha256") for f in ((ps.get(SIM_INPUT) or {}).get("files") or {"": {}}).values())]
+            if nohash:
+                probs.append(f"{cname}: {len(nohash)} run(s) without a frozen sha256 of {SIM_INPUT} "
+                             f"(freeze --input-manifest), e.g. run {nohash[0]}")
     return probs
 
 
-def load_authorization(path: str | None) -> tuple[dict, list[str]]:
+def read_authorization(path: str | None, expect_sha256: str | None) -> tuple[dict, str | None, list[str]]:
     """The lead's authorization (outside the repository, so the tracked spec is never edited to authorize a commit
-    and the tree stays clean): {"approved_sha": 40 hex, "authorized_by", "date", "decision_records": {path: sha256}}.
-    Every decision record must exist with that sha256."""
+    and the tree stays clean): {"approved_sha": 40 hex, "authorized_by", "date", "purpose", "decision_records":
+    {path: sha256}}. Every decision record must exist with that sha256.
+    r9 H2 (Daniel 2026-12-06, decision 3): the file is a regular read-only file (0440 or stricter), opened and read
+    exactly ONCE; the sha256 of those bytes must equal expect_sha256 (freeze --authorization-sha256, the value the
+    lead gives with the approval) and is the one sha256 the record keeps and dispatch passes on; the authorization
+    is parsed from the same bytes. Returns (authorization, sha256, problems)."""
     if not path:
-        return {}, []
-    probs = []
+        return {}, None, []
     if Path(os.path.realpath(path)).is_relative_to(REPO):
-        return {}, ["the authorization file must live outside the repository"]
-    auth = json.loads(Path(path).read_text())
+        return {}, None, ["the authorization file must live outside the repository"]
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as e:
+        return {}, None, [f"authorization {path}: {e} (a link is refused)"]
+    with os.fdopen(fd, "rb") as fh:
+        st = os.fstat(fh.fileno())
+        raw = fh.read()
+    sha = hashlib.sha256(raw).hexdigest()
+    probs = []
+    if not stat.S_ISREG(st.st_mode):
+        return {}, sha, [f"authorization {path} is not a regular file"]
+    if stat.S_IMODE(st.st_mode) & READ_ONLY_MASK:
+        probs.append(f"authorization {path} has mode {stat.S_IMODE(st.st_mode):04o}: it must be read-only, 0440 or stricter")
+    if not expect_sha256:
+        probs.append("an authorization needs its sha256 (--authorization-sha256, given by the lead with the approval)")
+    elif sha != expect_sha256:
+        probs.append(f"authorization {path} has sha256 {sha}, not the expected {expect_sha256}")
+    try:
+        auth = json.loads(raw)
+    except ValueError as e:
+        return {}, sha, probs + [f"authorization {path}: {e}"]
+    if not isinstance(auth, dict):
+        return {}, sha, probs + [f"authorization {path}: not a JSON object"]
     if not re.fullmatch(r"[0-9a-f]{40}", str(auth.get("approved_sha", ""))):
         probs.append("authorization: approved_sha must be 40 hex digits")
     for k in ("authorized_by", "date"):
@@ -325,6 +505,12 @@ def load_authorization(path: str | None) -> tuple[dict, list[str]]:
     for f, h in recs.items():
         if not Path(f).exists() or sha256_file(f) != h:
             probs.append(f"authorization: decision record {f} missing or not sha256 {str(h)[:12]}")
+    return auth, sha, probs
+
+
+def load_authorization(path: str | None, expect_sha256: str | None = None) -> tuple[dict, list[str]]:
+    """(authorization, problems) of read_authorization."""
+    auth, _, probs = read_authorization(path, expect_sha256)
     return auth, probs
 
 
@@ -338,14 +524,17 @@ def tracked_in_repo(path) -> bool:
     return r.returncode == 0
 
 
-def spec_binding_problems(auth: dict, spec_path: str, config_paths: list, tracked=tracked_in_repo) -> tuple[dict, list[str]]:
+def spec_binding_problems(auth: dict, spec_path: str, config_paths: list, tracked=None,
+                          sha256: str | None = None) -> tuple[dict, list[str]]:
     """The spec freeze uses, bound to the authorization (Codex r6 review, finding 3). Always recorded (path, sha256,
     tracked). With an authorization (production): it must name the spec as {"launch_spec": {"path", "sha256"}} (path
     relative to the repository or absolute), the spec given to freeze must be that file with that sha256, and the spec
     and every stage config it names must be tracked files of the approved checkout. Without an authorization
     (rehearsal) nothing is required beyond the record."""
+    tracked = tracked or tracked_in_repo
     real = os.path.realpath(spec_path)
-    info = {"path": real, "sha256": sha256_file(real), "tracked": bool(tracked(real))}
+    # sha256: of the bytes freeze parsed (r9 H2: one read); only a caller without those bytes hashes the file here
+    info = {"path": real, "sha256": sha256 or sha256_file(real), "tracked": bool(tracked(real))}
     if not auth:
         return info, []
     probs = []
@@ -405,10 +594,38 @@ def verifier_authorization_problems(auth: dict, vdir: str, digests: dict, tracke
 
 
 def _verifier_digests(vdir: str) -> dict:
-    code = ("import json,sys; sys.path.insert(0, sys.argv[1]); import run_checks; "
-            "print(json.dumps(run_checks.verifier_digests(), sort_keys=True))")
-    out = subprocess.run([sys.executable, "-c", code, vdir], capture_output=True, text=True, check=True)
-    return json.loads(out.stdout)
+    """sha256 of every verifier file, hashed HERE from the files on disk (r9 H9): the verifier is not imported to
+    report its own identity. Same file list as run_checks.verifier_digests (top-level *.py, contracts/*.json)."""
+    d = Path(vdir)
+    files = sorted(d.glob("*.py")) + sorted((d / "contracts").glob("*.json"))
+    if not files:
+        raise OSError(f"{vdir}: no verifier files")
+    return {(f"contracts/{f.name}" if f.parent.name == "contracts" else f.name): hashlib.sha256(f.read_bytes()).hexdigest()
+            for f in files}
+
+
+VERIFIER_EXTRA_OK = ("README.md", "__pycache__", "contracts")
+
+
+def verifier_tree_problems(vdir: str) -> list[str]:
+    """r9 H9: nothing in the verifier directory may be imported instead of a hashed .py source: no extension module,
+    no bytecode file, no package directory next to the sources (each would win over, or stand in for, a module the
+    digests cover). __pycache__ is tolerated because the verifier runs with -B and an empty cache prefix
+    (verifier_env)."""
+    d = Path(vdir)
+    bad = sorted(x.name for x in d.iterdir() if x.suffix != ".py" and x.name not in VERIFIER_EXTRA_OK)
+    bad += sorted(f"contracts/{x.name}" for x in (d / "contracts").iterdir() if x.suffix != ".json") \
+        if (d / "contracts").is_dir() else ["contracts/ missing"]
+    return [f"verifier {vdir}: entries outside the hashed files: {bad[:5]}"] if bad else []
+
+
+def verifier_env() -> dict:
+    """Environment of every verifier run started here (r9 H9): no bytecode is written, and bytecode is looked up
+    only under a new, empty directory, so every verifier module is compiled from the .py file the digests cover."""
+    import tempfile
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", COLLIDERML_VERIFIER_CLEAN="1",
+               PYTHONPYCACHEPREFIX=tempfile.mkdtemp(prefix="v23-verifier-pycache-"))
+    return env
 
 
 def _parents(cr: dict, names: list[str], runs: list[int]) -> dict:
@@ -423,14 +640,24 @@ def _parents(cr: dict, names: list[str], runs: list[int]) -> dict:
                 out[name] = {"error": "not a link to a parent terminal"}
                 continue
             real = Path(os.path.realpath(p))
-            files = sorted(x for x in real.rglob("*") if x.is_file()) if real.is_dir() else [real]
+            if not real.exists():
+                out[name] = {"error": f"link target {real} missing"}
+                continue
+            kind = "dir" if real.is_dir() else "file"
+            files = sorted(x for x in real.rglob("*") if x.is_file()) if kind == "dir" else [real]
+            if not files:                       # r9 H6: an empty parent directory is not a parent
+                out[name] = {"error": f"parent directory {real} holds no files"}
+                continue
+            if name == SIM_INPUT and not real.is_file():
+                out[name] = {"error": f"{real} is not a regular file"}
+                continue
             def ent(f):
                 e = stat_of(f)
                 if e["size"] <= SMALL_PARENT_BYTES:     # e.g. generator_particles; the Geant4 file stays stat-only
                     e["sha256"] = sha256_file(f)
                 return e
-            out[name] = {"realpath": str(real), "files": {str(f.relative_to(real)) if real.is_dir() else ".": ent(f)
-                                                          for f in files}}
+            out[name] = {"realpath": str(real), "kind": kind,
+                         "files": {str(f.relative_to(real)) if kind == "dir" else ".": ent(f) for f in files}}
         return str(r), out
     with ThreadPoolExecutor(16) as ex:
         return dict(ex.map(one, runs))
@@ -443,6 +670,165 @@ def _carried(cr: dict, objects: list[str]) -> dict:
         d = Path(cr["version_dir"]) / "parquet" / g / obj
         out[obj] = {str(f): stat_of(f) | {"is_link": f.is_symlink()} for f in sorted(d.glob("*.parquet"))}
     return out
+
+
+def parent_source_problems(cname: str, cs: dict, cr: dict, required: bool) -> list[str]:
+    """r9 H6: every parent link must reach the INTENDED terminal: the spec's parent_sources[name], a path with
+    {run}, resolved for that run (run 1 linked to the parent of run 0 is refused). required (production): every
+    parent name needs a source."""
+    src = cs.get("parent_sources") or {}
+    probs, wrong = [], []
+    for name in cr["parent_names"]:
+        pat = src.get(name)
+        if not pat or "{run}" not in str(pat):
+            if required or pat:
+                probs.append(f"{cname}: parent_sources[{name}] missing or without {{run}} (the intended parent of each run)")
+            continue
+        for r, ps in cr["parents"].items():
+            e = ps.get(name) or {}
+            if "error" in e or "realpath" not in e:
+                continue
+            want = os.path.realpath(str(pat).format(run=r))
+            if e["realpath"] != want:
+                wrong.append(f"{cname} run {r} {name}: the link reaches {e['realpath']}, the intended parent is {want}")
+    if wrong:
+        probs += wrong[:20] + ([f"{cname}: {len(wrong) - 20} more wrong parent link(s)"] if len(wrong) > 20 else [])
+    return probs
+
+
+def tiling_problems(what: str, names, release_events: int) -> list[str]:
+    """r9 H6: carried shards must cover every released event: windows from the file names, contiguous from event 0
+    to at least the release extent (one shard of eleven is not a baseline)."""
+    wins = [_window_of(Path(f).name) for f in names]
+    if any(w is None for w in wins):
+        return [f"{what}: a shard has no event window in its name"]
+    pos = 0
+    for a_, b_ in sorted(wins):
+        if a_ != pos:
+            return [f"{what}: shards do not tile the release at event {pos} (next window {a_}-{b_})"]
+        pos = b_ + 1
+    return [] if pos >= release_events else [f"{what}: shards end at event {pos - 1}, the release is 0-{release_events - 1}"]
+
+
+def staging_marker_problems(cname: str, cr: dict) -> list[str]:
+    """r9 H7: a production version dir must hold .provenance_required (the marker that makes the finalizer demand
+    the launch record and run the release gates) and neither .freeze nor the finalization marker (a writer would be
+    refused only after the allocation started)."""
+    v = Path(cr["version_dir"])
+    probs = []
+    if not (v / ".provenance_required").exists():
+        probs.append(f"{cname}: {v}/.provenance_required missing (production staging marker)")
+    for m in (rp.FREEZE, rp.MARKER):
+        if (v / m).exists():
+            probs.append(f"{cname}: {v / m} exists: the version is frozen or finalized")
+    return probs
+
+
+# ------------------------------------------------------------------------------------------------ manifests
+def spec_campaign_numbers(cs: dict) -> dict:
+    """Run count, run size and release extent of a campaign, from the raw stage configs the spec names."""
+    dig = yaml.safe_load(repo_path(cs["configs"]["digitization"]).read_text())
+    pkg = yaml.safe_load(repo_path(cs["configs"]["package_parquet"]).read_text())
+    return {"n_runs": int(dig["job_config"]["n_runs"]), "run_size": int(pkg["run_size"]),
+            "release_events": int(pkg["release_events"])}
+
+
+def reference_runs(spec_or_rec: dict, cname: str, run_size: int, release_events: int) -> list[int]:
+    """The runs of a campaign that are paired with the tracking reference: the released runs inside
+    tracking_reference_runs[cname] = [first, last] (from the launch spec; r10: no run range is built into the code),
+    or every released run when the key is absent."""
+    runs = list(range((release_events + run_size - 1) // run_size))
+    rr = (spec_or_rec.get("tracking_reference_runs") or {}).get(cname)
+    if rr:
+        runs = [n for n in runs if int(rr[0]) <= n <= int(rr[1])]
+    return runs
+
+
+def spec_reference_files(spec: dict) -> dict:
+    """campaign -> the reference tables the tracking checks read: the per-run tables of the frozen sample and of
+    every paired run (reference_runs) in the campaign's tracking_reference."""
+    out = {}
+    for cname, cs in (spec.get("campaigns") or {}).items():
+        ref = (spec.get("tracking_reference") or {}).get(cname)
+        if not ref:
+            continue
+        nums = spec_campaign_numbers(cs)
+        runs = sorted(set(reference_runs(spec, cname, nums["run_size"], nums["release_events"]))
+                      | set((spec.get("frozen_tracking_sample") or {}).get(cname) or []))
+        out[cname] = tracking_reference_files(ref, runs)
+    return out
+
+
+def spec_input_files(spec: dict) -> dict:
+    """campaign -> the Release 1 Geant4 file of every run (parent_sources[edm4hep.root] with {run})."""
+    out = {}
+    for cname, cs in (spec.get("campaigns") or {}).items():
+        if SIM_INPUT not in cs.get("parents", [SIM_INPUT]):
+            continue
+        pat = (cs.get("parent_sources") or {}).get(SIM_INPUT)
+        if not pat or "{run}" not in str(pat):
+            raise KeyError(f"{cname}: parent_sources[{SIM_INPUT}] missing from the spec")
+        n = spec_campaign_numbers(cs)["n_runs"]
+        out[cname] = [Path(str(pat).format(run=r)) for r in range(n)]
+    return out
+
+
+def reference_manifest_record(rec: dict, spec: dict, manifest: str | None, production: bool) -> tuple[dict | None, list[str]]:
+    """r9 H10 (decision 2): the reference manifest bound into the launch record: for every campaign with a tracking
+    reference, each table of the sample and of the paired runs must be in the manifest, unchanged on disk (size,
+    mtime) and, in production, without any write bit; the sample tables freeze hashed itself must have the
+    manifest's sha256. Returns ({"sha256", "path", "files": realpath -> {size, mtime_ns, sha256}}, problems)."""
+    if not manifest:
+        return None, (["a production freeze needs the reference manifest (--reference-manifest, v23_manifest.py "
+                       "hash/seal --kind reference)"] if production and (rec.get("tracking_reference") or {}) else [])
+    man, sha, probs = vm.load_manifest(manifest, "reference")
+    if probs:
+        return None, probs
+    files, keep = man["files"], {}
+    for cname, cr in rec["campaigns"].items():
+        tref = (rec.get("tracking_reference") or {}).get(cname)
+        if not tref:
+            continue
+        runs = sorted(set(reference_runs(spec, cname, cr["run_size"], cr["release_events"]))
+                      | set((rec.get("frozen_tracking_sample") or {}).get(cname) or []))
+        empty = [(r, o) for r in runs for o in TB_OBJECTS
+                 if not tracking_reference_files(tref["version_dir"], [r], objects=(o,))]
+        if empty:
+            probs.append(f"{cname}: reference runs without a table: {empty[:3]} ({len(empty)} run/object pair(s))")
+        want = [os.path.realpath(f) for f in tracking_reference_files(tref["version_dir"], runs)]
+        probs += vm.manifest_file_problems(files, want, production, f"{cname} reference")
+        for f, h in (tref.get("inputs_sha256") or {}).items():
+            m = files.get(os.path.realpath(f))
+            if h is not None and m is not None and m["sha256"] != h:
+                probs.append(f"{cname}: {f} hashed at freeze differs from the reference manifest")
+        keep.update({f: files[f] for f in want if f in files})
+    return {"sha256": sha, "path": os.path.abspath(manifest), "n_files": len(keep), "files": keep}, probs
+
+
+def apply_input_manifest(rec: dict, manifest: str | None, production: bool) -> tuple[dict | None, list[str]]:
+    """Decision 8: the sha256 of every Release 1 Geant4 input, from the input manifest, written into the frozen
+    parent entries (they are too large to hash inside freeze). Each input must be in the manifest and unchanged on
+    disk (size, mtime); the read-only rule is the parents' (require_protected_parents)."""
+    if not manifest:
+        need = production and any(SIM_INPUT in cr["parent_names"] for cr in rec["campaigns"].values())
+        return None, (["a production freeze needs the Release 1 input manifest (--input-manifest, v23_manifest.py "
+                       "hash/seal --kind inputs)"] if need else [])
+    man, sha, probs = vm.load_manifest(manifest, "inputs")
+    if probs:
+        return None, probs
+    files, n = man["files"], 0
+    for cname, cr in rec["campaigns"].items():
+        want = {}
+        for r, ps in cr["parents"].items():
+            for rel, e in ((ps.get(SIM_INPUT) or {}).get("files") or {}).items():
+                want[e["realpath"]] = e
+        probs += vm.manifest_file_problems(files, list(want), False, f"{cname} {SIM_INPUT}")
+        for real, e in want.items():
+            m = files.get(real)
+            if m is not None and (m["size"], m["mtime_ns"]) == (e["size"], e["mtime_ns"]):
+                e["sha256"] = m["sha256"]
+                n += 1
+    return {"sha256": sha, "path": os.path.abspath(manifest), "n_files": n}, probs
 
 
 CALO_RESET_KEY = "reset_randgauss_per_event"   # Pandora: K4ODD_RESET_RANDGAUSS_PER_EVENT in the k4run environment
@@ -506,21 +892,42 @@ def _spec_version_dirs(spec: dict) -> dict:
     return out
 
 
-def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
+def freeze(spec_path: str, out: str, authorization: str | None = None, authorization_sha256: str | None = None,
+           reference_manifest: str | None = None, input_manifest: str | None = None) -> int:
     """authorization: a JSON file outside the repo {"approved_sha", "authorized_by", "date", "purpose": "production" |
     "dry_run", "launch_spec": {"path", "sha256"}, "verifier_digests": {file: sha256}, "decision_records":
     {path: sha256}} (the lead's authorization); it takes precedence over the spec, so the tracked spec is never
     edited to authorize a commit (an edit would dirty the tree the freeze requires clean).
     Modes (C4): a campaign version dir under PRODUCTION_ROOTS needs an authorization with purpose "production" (the
     record is written with mode "production") or "dry_run" (every check runs, nothing is written), and refuses the
-    rehearsal relaxations; any other root may freeze from the spec alone, recorded as mode "rehearsal"."""
-    spec = yaml.safe_load(Path(spec_path).read_text())
-    auth, aprobs = load_authorization(authorization)
+    rehearsal relaxations; any other root may freeze from the spec alone, recorded as mode "rehearsal".
+    r10 (r9 H2, H3, H5, H6, H7, H10; Daniel 2026-12-06 decisions 2, 3, 8): the spec and the authorization are each
+    read once and parsed from the bytes hashed; the authorization is read-only and has the sha256 given as
+    authorization_sha256; policy flags are literal booleans; production is decided from EVERY destination (version
+    dir, its runs/ parquet/ children, the verification dir, --out), unresolved dirs refuse; a production freeze
+    also needs the staging marker, the intended parent of every link (parent_sources), parents and carried shards
+    without any write bit, the reference manifest and the Release 1 input manifest."""
+    out = os.path.abspath(out)          # r9 LOW: the ledger and sealed-unit paths never depend on the working dir
+    spec_raw, spec_sha = read_once(spec_path)
+    spec = yaml.safe_load(spec_raw)
+    fprobs = flag_problems(spec)
+    if fprobs:
+        print("\n".join(f"freeze: {x}" for x in fprobs))
+        return 1
+    auth, auth_sha, aprobs = read_authorization(authorization, authorization_sha256)
     if aprobs:
         print("\n".join(f"freeze: {x}" for x in aprobs))
         return 1
     vdirs = _spec_version_dirs(spec)
-    production = any(under_production_root(d) for d in vdirs.values())
+    unresolved = {c: d for c, d in vdirs.items() if str(d).startswith("unresolved:")}
+    if unresolved:          # r9 H3: fail closed, an unresolved destination is never classified as a rehearsal
+        print(f"freeze: version dir of {sorted(unresolved)} cannot be resolved ({list(unresolved.values())[0]}); refused")
+        return 1
+    dests = [out]
+    for cname, d in vdirs.items():
+        dests += campaign_destinations({"version_dir": d, "verification_dir":
+                                        (spec["campaigns"][cname] or {}).get("verification_dir")})
+    production = any(under_production_root(d) for d in dests)
     purpose = (auth or {}).get("purpose")
     if production:
         if not auth:
@@ -556,10 +963,12 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
                       "ledger": str(Path(out).with_name(Path(out).stem + "_ledger.jsonl"))},
            "approved_resources": spec.get("approved_resources", {}), "campaigns": {},
            "accepted_shas": spec.get("accepted_shas") or {},
-           "require_tracking_bound": bool(spec.get("require_tracking_bound", True)),
-           "require_tracking_release": bool(spec.get("require_tracking_release", False)),
+           "require_tracking_bound": spec.get("require_tracking_bound", True),          # literal booleans (flag_problems)
+           "require_tracking_release": spec.get("require_tracking_release", False),
+           "require_release_rehash": bool(production),
+           "tracking_reference_runs": {k: [int(v[0]), int(v[1])] for k, v in (spec.get("tracking_reference_runs") or {}).items()},
            "authorization": {k: auth.get(k) for k in ("approved_sha", "authorized_by", "date", "purpose")} if auth else None,
-           "authorization_sha256": sha256_file(authorization) if authorization else None,
+           "authorization_sha256": auth_sha if authorization else None,
            "approved_decision_records": spec.get("approved_decision_records") or {},
            "frozen_tracking_sample": spec.get("frozen_tracking_sample") or {},
            "tracking_p5_rule": spec.get("tracking_p5_rule") or {}}
@@ -569,7 +978,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
     problems += verifier_authorization_problems(auth, vdir_ver, vdigests)
     cfg_paths = [str(repo_path(c).resolve()) for cs in spec["campaigns"].values()   # as the loop below resolves them
                  for c in cs["configs"].values()]
-    rec["launch_spec"], sprobs = spec_binding_problems(auth, spec_path, cfg_paths)
+    rec["launch_spec"], sprobs = spec_binding_problems(auth, spec_path, cfg_paths, sha256=spec_sha)
     problems += sprobs
     import math
     for cname in spec["campaigns"]:
@@ -582,14 +991,17 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
         cr = {"stages": {}}
         for stage in STAGES:
             p = repo_path(cs["configs"][stage]).resolve()
-            raw = yaml.safe_load(p.read_text())
+            raw_bytes, cfg_sha = read_once(p)       # the config parsed is the config hashed
+            raw = yaml.safe_load(raw_bytes)
             eff = _effective_config(p)
+            if sha256_file(p) != cfg_sha:
+                problems.append(f"{p}: changed while it was frozen")
             if eff.get("stage") != stage or eff.get("campaign") != cname:
                 problems.append(f"{p}: stage/campaign {eff.get('stage')}/{eff.get('campaign')} != {stage}/{cname}")
             import cli_utils
             container, _ = cli_utils.resolve_stage_container(eff, stage)
             tarball = driver_tarball(raw, stage)       # what the driver loads (Codex re-review finding 6)
-            cr["stages"][stage] = {"config": str(p), "config_sha256": sha256_file(p),
+            cr["stages"][stage] = {"config": str(p), "config_sha256": cfg_sha,
                                    "effective_config_sha256": rp.effective_config_sha256(eff),
                                    "container": container, "tarball": tarball}
             if container in rec["images"] and rec["images"][container]["tarball"] != tarball:
@@ -631,7 +1043,9 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
         cr["carried_objects"] = list(cs.get("carried", []))
         # rehearsal only: a subset of the units (production specs leave unit_ranges out)
         cr["unit_ranges"] = {k: [int(v[0]), int(v[1])] for k, v in (cs.get("unit_ranges") or {}).items()}
-        cr["require_protected_parents"] = bool(cs.get("require_protected_parents", True))
+        cr["require_protected_parents"] = cs.get("require_protected_parents", True)    # literal (flag_problems)
+        cr["require_input_digests"] = bool(production)
+        cr["parent_sources"] = dict(cs.get("parent_sources") or {})
         runs_needed = set(units_of(cr, "digitization"))
         for i in units_of(cr, "package_parquet"):
             runs_needed |= {c["run"] for c in contributors(i, cr["chunk_size"], cr["release_events"], cr["run_size"])}
@@ -641,13 +1055,18 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
             for name, e in ps.items():
                 if "error" in e:
                     problems.append(f"{cname} run {r} {name}: {e['error']}")
-                elif cr["require_protected_parents"] and any(f["owner_writable"] for f in e["files"].values()):
-                    problems.append(f"{cname} run {r} {name}: parent terminal is writable (not protected)")
+                elif cr["require_protected_parents"] and any(_writable(f) for f in e["files"].values()):
+                    problems.append(f"{cname} run {r} {name}: parent terminal is writable (a write bit is set; not protected)")
+        problems += parent_source_problems(cname, cs, cr, required=production)
         for obj, fs in cr["carried"].items():
             if not fs:
                 problems.append(f"{cname}: no carried {obj} shards")
-            if cr["require_protected_parents"] and any(f["owner_writable"] for f in fs.values()):
+            else:
+                problems += tiling_problems(f"{cname}: carried {obj}", list(fs), cr["release_events"])
+            if cr["require_protected_parents"] and any(_writable(f) for f in fs.values()):
                 problems.append(f"{cname}: a carried {obj} shard is writable (not protected)")
+        if production:
+            problems += staging_marker_problems(cname, cr)
         cr["truth_base"], tprobs = _truth_base(cs, cr["require_protected_parents"])
         problems += [f"{cname}: {x}" for x in tprobs]
         if cr["truth_base"]:
@@ -675,6 +1094,14 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
             tref, tprobs2 = freeze_tracking_reference(spec, cname, (rec["frozen_tracking_sample"] or {}).get(cname) or [])
             problems += tprobs2
             rec.setdefault("tracking_reference", {})[cname] = tref
+    rec["reference_manifest"], mprobs = reference_manifest_record(rec, spec, reference_manifest, production)
+    rec["input_manifest"], iprobs = apply_input_manifest(rec, input_manifest, production)
+    problems += mprobs + iprobs
+    actual = [d for d in record_destinations(rec) + [out] if under_production_root(d)]
+    if actual and mode == "rehearsal":      # r9 H3: the directories actually recorded, not a guess made earlier
+        problems.append(f"destination {actual[0]} lies under a production root: a rehearsal freeze is refused")
+    if mode == "production":
+        problems += [f"production record: {x}" for x in production_record_problems(rec)]
     if problems:
         print("\n".join(problems))
         print(f"freeze: {len(problems)} problem(s); nothing written")
@@ -687,7 +1114,42 @@ def freeze(spec_path: str, out: str, authorization: str | None = None) -> int:
     with os.fdopen(fd, "w") as f:
         f.write(json.dumps(rec, indent=1, sort_keys=True) + "\n")
     print(f"froze {out}: mode {mode}, sha {state['sha']}, digest {rec['digest']}")
+    print(f"pin for every later command: --launch-digest {rec['digest']}   (or export {DIGEST_ENV}={rec['digest']})")
     return 0
+
+
+def launch_spec_problems(rec: dict) -> list[str]:
+    """r9 H1: a production record is compared with the spec it was frozen from (one read: the bytes must have the
+    recorded sha256, and the policy the record states must be the policy those bytes state). A record whose gates
+    were edited, with a recomputed digest, differs from its tracked spec."""
+    ls = rec.get("launch_spec") or {}
+    try:
+        raw, sha = read_once(ls.get("path", ""))
+    except OSError as e:
+        return [f"launch spec {ls.get('path')}: {e}"]
+    if sha != ls.get("sha256"):
+        return [f"launch spec {ls.get('path')} changed since freezing (sha256)"]
+    spec = yaml.safe_load(raw) or {}
+    probs = []
+    for k, default in POLICY_FLAGS.items():
+        if spec.get(k, default) is not rec.get(k):
+            probs.append(f"{k}: the record says {rec.get(k)!r}, its launch spec {spec.get(k, default)!r}")
+    for k in ("frozen_tracking_sample", "tracking_p5_rule", "approved_resources"):
+        if (spec.get(k) or {}) != (rec.get(k) or {}):
+            probs.append(f"{k}: the record differs from its launch spec")
+    if {c: list(v) for c, v in (spec.get("tracking_reference_runs") or {}).items()} != (rec.get("tracking_reference_runs") or {}):
+        probs.append("tracking_reference_runs: the record differs from its launch spec")
+    if spec.get("cap_node_hours", 1100) != (rec.get("budget") or {}).get("cap_node_hours"):
+        probs.append("cap_node_hours: the record differs from its launch spec")
+    if sorted(spec.get("campaigns") or {}) != sorted(rec.get("campaigns") or {}):
+        probs.append("campaigns: the record differs from its launch spec")
+    for cname, cs in (spec.get("campaigns") or {}).items():
+        cr = (rec.get("campaigns") or {}).get(cname) or {}
+        if list(cs.get("parents", [SIM_INPUT])) != cr.get("parent_names") or list(cs.get("carried", [])) != cr.get("carried_objects"):
+            probs.append(f"{cname}: parents or carried objects differ from the launch spec")
+        if dict(cs.get("verify") or {}) != cr.get("verify"):
+            probs.append(f"{cname}: verify settings differ from the launch spec")
+    return probs
 
 
 def check(rec: dict, images: bool = True) -> list[str]:
@@ -703,8 +1165,11 @@ def check(rec: dict, images: bool = True) -> list[str]:
     try:
         if _verifier_digests(rec["verifier"]["dir"]) != rec["verifier"]["digests"]:
             probs.append("verifier files changed since freezing")
-    except subprocess.CalledProcessError as e:
+        probs += verifier_tree_problems(rec["verifier"]["dir"])
+    except OSError as e:
         probs.append(f"verifier digests: {e}")
+    if is_production_record(rec):
+        probs += launch_spec_problems(rec)
     for cname, cr in rec["campaigns"].items():
         for stage, s in cr["stages"].items():
             p = Path(s["config"])
@@ -728,6 +1193,18 @@ def accepted_shas(rec: dict, stage: str) -> list[str]:
     return [rec["approved_sha"]] + list((rec.get("accepted_shas") or {}).get(stage, []))
 
 
+_PROD_CACHE: dict = {}
+
+
+def _is_production_cached(rec: dict) -> bool:
+    key = (rec.get("digest"), PRODUCTION_ROOTS)
+    if rec.get("digest") is None:
+        return is_production_record(rec)
+    if key not in _PROD_CACHE:
+        _PROD_CACHE[key] = is_production_record(rec)
+    return _PROD_CACHE[key]
+
+
 def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
     d, stem = prov_dir(cr, stage, unit)
     paths = rp.attempt_records(d, stem)
@@ -749,6 +1226,9 @@ def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
         bad = []
         if (last.get("git") or {}).get("sha") not in accepted_shas(rec, stage):
             bad.append(f"accepted on {(last.get('git') or {}).get('sha')}, not an approved SHA")
+        if _is_production_cached(rec) and last.get("launch_digest") != rec.get("digest"):
+            # r9 H4: an attempt started without this launch record (no unit-check, no frozen-parent check)
+            bad.append(f"attempt ran under launch digest {last.get('launch_digest')!r}, not this launch record")
         if last.get("effective_config_sha256") != fz["effective_config_sha256"]:
             bad.append("effective config differs from the frozen one")
         im = rec["images"].get(fz["container"], {})
@@ -807,8 +1287,13 @@ def _parent_current(cr: dict, run: int, name: str) -> list[str]:
     if os.path.realpath(p) != fz["realpath"]:
         return [f"run {run} {name}: link now resolves to {os.path.realpath(p)}"]
     probs = []
+    real = Path(fz["realpath"])
+    if real.is_dir():       # r9 H6: the frozen inventory of a directory parent, nothing added or removed
+        now_files = {str(x.relative_to(real)) for x in real.rglob("*") if x.is_file()}
+        if now_files != set(fz["files"]):
+            probs.append(f"run {run} {name}: files differ from the frozen parent inventory")
     for rel, f in fz["files"].items():
-        q = Path(fz["realpath"]) if rel == "." else Path(fz["realpath"]) / rel
+        q = real if rel == "." else real / rel
         try:
             now = stat_of(q)
         except OSError as x:
@@ -816,6 +1301,12 @@ def _parent_current(cr: dict, run: int, name: str) -> list[str]:
             continue
         if any(now[k] != f[k] for k in ("size", "mtime_ns", "inode")):
             probs.append(f"run {run} {name}/{rel}: stat differs from the frozen parent")
+        # r9 H6 and decision 8, on every worker before it runs: the parent is still read-only, and the Geant4 input
+        # has its frozen sha256 on record (the cheap per-job check; the full re-hash is `rehash`, before a release)
+        if cr.get("require_protected_parents") and now["writable"]:
+            probs.append(f"run {run} {name}/{rel}: a write bit is set (mode {now['mode']:04o}); the parent is not protected")
+        if cr.get("require_input_digests") and name == SIM_INPUT and not f.get("sha256"):
+            probs.append(f"run {run} {name}: no sha256 in the launch record (freeze --input-manifest)")
     return probs
 
 
@@ -1055,6 +1546,9 @@ def audit_unit(rec: dict, cr: dict, stage: str, unit: int, jobs, cache: dict) ->
                 f = _parent_entry(cr, e.get("realpath"), [unit])
                 if f is None or e.get("size") != f["size"]:
                     probs.append(f"{stage} run {unit}: {path} is not the frozen parent")
+                elif f.get("sha256") and e["sha256"] != f["sha256"]:
+                    # decision 8: the bytes the stage read are the bytes hashed for the launch record
+                    probs.append(f"{stage} run {unit}: {path} read with another sha256 than the frozen input")
                 other = up("reco_tables" if stage == "digitization" else "digitization", unit)
                 for oe in (other.get("rec") or {}).get("inputs") or []:
                     if oe.get("path") == SIM_INPUT and oe.get("sha256") and oe["sha256"] != e["sha256"]:
@@ -1313,6 +1807,54 @@ def _verification_paths(cr: dict, i: int) -> tuple[Path, Path, Path]:
     return vd / f"chunk{i}.json", vd / f"chunk{i}.summary.json", vd / f"chunk{i}.log"
 
 
+def result_invariant_problems(doc: dict, need_units: bool = False) -> list[str]:
+    """r9 H11: a report's `pass` flags are not trusted on their own. Each result must carry its counts, `pass` must
+    be exactly (examined == expected and failed == 0 and skipped == 0), as the verifier computes it, and all_pass
+    must be the conjunction. need_units: a passing result must have examined at least one unit."""
+    results = doc.get("results")
+    if not isinstance(results, list) or not results:
+        return ["the report has no results"]
+    probs = []
+    for r in results:
+        name = r.get("check") if isinstance(r, dict) else None
+        if not isinstance(r, dict) or not name:
+            probs.append("a result without a check name")
+            continue
+        n = [r.get(k) for k in ("expected", "examined", "failed", "skipped")]
+        if any(not isinstance(x, int) or isinstance(x, bool) or x < 0 for x in n):
+            probs.append(f"{name}: expected/examined/failed/skipped counts missing or malformed")
+            continue
+        ok = n[0] == n[1] and n[2] == 0 and n[3] == 0
+        if r.get("pass") is not ok:
+            probs.append(f"{name}: pass = {r.get('pass')!r} contradicts its counts (expected {n[0]}, examined {n[1]}, "
+                         f"failed {n[2]}, skipped {n[3]})")
+        if need_units and r.get("pass") is True and n[0] <= 0:
+            probs.append(f"{name}: passes without having examined anything")
+    if doc.get("all_pass") is not all(isinstance(r, dict) and r.get("pass") is True for r in results):
+        probs.append("all_pass contradicts the results")
+    return probs
+
+
+def p5_evidence_problems(r0: dict, rule: str | None) -> list[str]:
+    """r9 H11: the conclusive P5 bins themselves, not only their count: the count equals the bins listed, there is at
+    least one, and every bin meets the rule (production: lower bound > -0.002; no_significant_loss: upper bound >= 0)."""
+    info = r0.get("info") or {}
+    bins = (info.get("gate_info") or {}).get("p5_conclusive")
+    n = info.get("n_conclusive_p5_bins")
+    if not isinstance(bins, list) or not bins or n != len(bins):
+        return [f"conclusive P5 bins: {n!r} counted, {len(bins) if isinstance(bins, list) else 'no'} bin result(s) in the report"]
+    probs = []
+    for b in bins:
+        lo, up = (b or {}).get("lower"), (b or {}).get("upper")
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lo, up)):
+            probs.append(f"P5 bin {(b or {}).get('bin')!r} without numeric bounds")
+        elif rule == "production" and not lo > -0.002:
+            probs.append(f"P5 bin {b.get('bin')!r}: lower bound {lo} fails the production rule")
+        elif rule == "no_significant_loss" and not up >= 0:
+            probs.append(f"P5 bin {b.get('bin')!r}: upper bound {up} is a significant loss")
+    return probs[:5]
+
+
 def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produced_sha: dict) -> list[str]:
     """A chunk report is current and binding only if: all checks pass, among them every mandatory check and the
     verifier's own coverage check; it was written by the frozen verifier for this launch record, prefix, chunk and
@@ -1326,7 +1868,8 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
     w = list(chunk_window(i, cr["chunk_size"], cr["release_events"]))
     if not doc.get("all_pass"):
         probs.append("checks failed")
-    res = {r.get("check"): r for r in doc.get("results") or []}
+    probs += result_invariant_problems(doc)                 # r9 H11
+    res = {r.get("check"): r for r in doc.get("results") or [] if isinstance(r, dict)}
     mand = {"chunk_view", "inventory", "event_identity", "schema", "links", "coverage"}
     objs = set(cr["objects"])
     if objs & {"tracks", "truth_tracks"}:
@@ -1359,6 +1902,22 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
     frozen_c = {k.split("/", 1)[1]: h for k, h in rec["verifier"]["digests"].items() if k.startswith("contracts/")}
     if ((meta.get("contracts_sha256") or {}).get("files") or {}) != frozen_c:
         probs.append("contract hashes differ from the frozen verifier's")
+    # r9 H8: the particles contract is the campaign's, and the contract files the schema check actually parsed
+    # (hashed from the bytes parsed) are files of the frozen verifier
+    want_pc = (cr.get("verify") or {}).get("particles_contract")
+    if cmd.get("particles_contract") != want_pc:
+        probs.append(f"particles contract {cmd.get('particles_contract')!r} is not the campaign's {want_pc!r}")
+    read_c = meta.get("contracts_read")
+    if not isinstance(read_c, dict) or not read_c:
+        probs.append("the report does not state the contract files it read (contracts_read)")
+    else:
+        other = sorted(k for k, h in read_c.items() if frozen_c.get(k) != h)
+        if other:
+            probs.append(f"contract file(s) read are not the frozen verifier's: {other[:3]}")
+        tb_obj = (cr.get("truth_base") or {}).get("object")
+        if ("particles" in list(cr["objects"]) + list(cr["carried_objects"]) or tb_obj in cr["objects"]) \
+                and f"{want_pc}.json" not in read_c:
+            probs.append(f"the particles schema was not checked against {want_pc}.json")
     if objs & RECO_TABLE_OBJECTS:
         if meta.get("approved_resources") != rec.get("approved_resources") or not meta.get("resources_sha256"):
             probs.append("approved Pandora resources absent or not the frozen ones")
@@ -1436,6 +1995,29 @@ def unit_dispatch_problems(rec: dict, cr: dict, stage: str, u: int, jobs, cache:
     for s_, r in ups:
         probs += audit_unit(rec, cr, s_, r, jobs, cache)
     return probs
+
+
+def first_block_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
+    """r9 MEDIUM (plan section 8, the first-block stop): with require_tracking_bound, units outside the frozen
+    tracking sample are released only after the sample's P5 result is bound and passing (tracking_bound.json in the
+    campaign's verification dir). The sample's own runs, and verification, are always allowed."""
+    sample = (rec.get("frozen_tracking_sample") or {}).get(cname)
+    if rec.get("require_tracking_bound") is not True or not sample or stage == VERIFY:
+        return []
+    cr = camp(rec, cname)
+    if stage in RUN_STAGES:
+        outside = sorted(set(units) - set(sample))
+    else:
+        outside = sorted(u for u in units if not {c["run"] for c in contributors(
+            u, cr["chunk_size"], cr["release_events"], cr["run_size"])} <= set(sample))
+    if not outside:
+        return []
+    tb = Path(cr.get("verification_dir") or Path(cr["version_dir"]) / "verification") / "tracking_bound.json"
+    tprobs = tracking_bound_problems(rec, cname, tb)
+    if not tprobs:
+        return []
+    return [f"{stage}: {len(outside)} unit(s) outside the frozen tracking sample (e.g. {outside[0]}) wait for the "
+            f"sample's bound P5 result ({tb}): {tprobs[0]}"]
 
 
 def parse_time_limit(t: str) -> float:
@@ -1542,6 +2124,15 @@ def _published_dir(cr: dict, root: str) -> Path:
     return Path(root) / v.parent.parent.name / v.parent.name / v.name
 
 
+def publication_root_problems(rec: dict, *paths) -> list[str]:
+    """r9 H3: the paths a release step writes to are classified themselves. A record that is not a production
+    record never publishes, writes a manifest or rolls back under a production root."""
+    hit = [str(p_) for p_ in paths if p_ and under_production_root(p_)]
+    if hit and rec.get("mode") != "production":
+        return [f"{hit[0]} lies under a production root, the launch record is mode {rec.get('mode')!r}: refused"]
+    return []
+
+
 def release_preflight(rec, cname, published_root, min_free_inodes) -> list[str]:
     cr = camp(rec, cname)
     v = Path(cr["version_dir"])
@@ -1551,6 +2142,7 @@ def release_preflight(rec, cname, published_root, min_free_inodes) -> list[str]:
     if not (v / rp.MARKER).exists():
         probs.append(f"{v}: not finalized ({rp.MARKER} missing)")
     tgt = _published_dir(cr, published_root)
+    probs += publication_root_problems(rec, published_root, tgt)
     if tgt.exists():
         probs.append(f"{tgt} already exists")
     if tgt.parent.exists() and list(tgt.parent.glob(f".{tgt.name}.publishing.*")):
@@ -1674,7 +2266,7 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
         if not f.exists():
             probs.append(f"verification of chunk {i} missing"); continue
         try:
-            doc = json.loads(f.read_text())
+            doc, doc_sha = json_once(f)         # r9 H11: the bytes validated are the bytes hashed into the manifest
         except ValueError as e:
             probs.append(f"verification of chunk {i} unreadable: {e}"); continue
         mine = {f_: m["sha256_manifest"] for f_, m in produced.items() if m["chunk"] == i}
@@ -1682,7 +2274,7 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
         for path, hsh in ((doc.get("meta") or {}).get("shards") or {}).items():
             if path in sha and sha[path] != hsh:
                 probs.append(f"verification of chunk {i}: {Path(path).name} has other bytes than released")
-        ver[str(i)] = sha256_file(f)
+        ver[str(i)] = doc_sha
         sf = vd / f"chunk{i}.summary.json"
         summaries[str(sf)] = sha256_file(sf) if sf.exists() else None
         if summaries[str(sf)] is None or (doc.get("meta") or {}).get("summary_sha256") != summaries[str(sf)]:
@@ -1691,27 +2283,35 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
     if not red.exists():
         probs.append("release-wide reductions missing")
     else:
-        d = json.loads(red.read_text())
+        d, red_sha = json_once(red)
         if not d.get("all_pass"):
             probs.append("release-wide reductions failed")
+        probs += [f"release-wide reductions: {x}" for x in result_invariant_problems(d)]
         if (d.get("meta") or {}).get("summaries_sha256") != summaries:
             probs.append("release-wide reductions were computed from other summaries than these chunks'")
         if (d.get("meta") or {}).get("verifier_sha256") != rec["verifier"]["digests"]:
             probs.append("release-wide reductions ran another verifier")
-        ver["release_reductions"] = sha256_file(red)
+        ver["release_reductions"] = red_sha
     if rec.get("require_tracking_bound", True):
-        tb = vd / "tracking_bound.json"
-        tprobs = tracking_bound_problems(rec, cname, tb)
+        tb, got = vd / "tracking_bound.json", {}
+        tprobs = tracking_bound_problems(rec, cname, tb, got)
         probs += [f"P5: {x}" for x in tprobs]
         if not tprobs:
-            ver["tracking_bound"] = sha256_file(tb)
+            ver["tracking_bound"] = got["sha256"]
     # r8: records frozen before r8 have no require_tracking_release and keep the earlier gate (C8 compatibility)
     if rec.get("require_tracking_release", False):
-        trp = vd / "tracking_release.json"
-        rprobs = tracking_release_problems(rec, cname, trp, jobs)
+        trp, got = vd / "tracking_release.json", {}
+        rprobs = tracking_release_problems(rec, cname, trp, jobs, got)
         probs += [f"P5 full release: {x}" for x in rprobs]
         if not rprobs:
-            ver["tracking_release"] = sha256_file(trp)
+            ver["tracking_release"] = got["sha256"]
+    if rec.get("require_release_rehash"):
+        # decisions 2 and 8: the full re-hash of the Release 1 inputs and the reference tables before the release
+        got = {}
+        hprobs = rehash_problems(rec, cname, vd / REHASH_NAME, got)
+        probs += [f"re-hash: {x}" for x in hprobs]
+        if not hprobs:
+            ver["input_rehash"] = got["sha256"]
     dec, dprobs = decision_problems(rec, decision_files)
     probs += dprobs
     meta_files, mprobs = _meta_files(v, finalized)
@@ -1725,11 +2325,11 @@ TB_OBJECTS = ("particles", "tracker_simhits", "tracker_hits", "tracks")   # the 
 P5_RULES = ("production", "no_significant_loss")
 
 
-def tracking_reference_files(vdir: str, runs: list[int]) -> list[Path]:
+def tracking_reference_files(vdir: str, runs: list[int], objects=None) -> list[Path]:
     """The per-run tables of the P5 population in a version dir (the files the verifier hashes)."""
     out = []
     for r in runs:
-        for obj in TB_OBJECTS:
+        for obj in (objects or TB_OBJECTS):
             out += sorted(p for p in Path(vdir, "runs", str(r), obj).glob("*.parquet") if not p.name.startswith("."))
     return out
 
@@ -1741,9 +2341,11 @@ def freeze_tracking_reference(spec: dict, cname: str, runs: list[int], hash_file
     if not ref:
         return None, [f"{cname}: tracking_reference missing from the spec (the P5 reference version dir)"]
     files = tracking_reference_files(ref, runs)
-    if len(files) != len(TB_OBJECTS) * len(runs):
-        return None, [f"{cname}: tracking_reference {ref}: {len(files)} tables for {len(runs)} runs, expected "
-                      f"{len(TB_OBJECTS) * len(runs)}"]
+    # r9 MEDIUM: completeness per run and object (two tracks shards and no tracker_hits shard no longer balance;
+    # a run with several shards of one object is accepted)
+    empty = [(r, o) for r in runs for o in TB_OBJECTS if not tracking_reference_files(ref, [r], objects=(o,))]
+    if empty or not files:
+        return None, [f"{cname}: tracking_reference {ref}: no table for {len(empty)} run/object pair(s), e.g. {empty[:3]}"]
     return {"version_dir": os.path.realpath(ref),
             "inputs_sha256": {str(f): (sha256_file(f) if hash_files else None) for f in files}}, []
 
@@ -1773,6 +2375,9 @@ def tracking_population_problems(rec: dict, cname: str, meta: dict, jobs=None, r
     cmd = meta.get("cmd") or {}
     resolved = resolved or {}
     rs = resolved.get("run_size", cmd.get("run_size"))
+    if resolved.get("run_size") is None and rec.get("mode"):
+        # r9 MEDIUM: no fall-back to the command line for a record frozen since r8 (its verifier states the size)
+        probs.append("the report does not state the run size it used (thresholds.run_size)")
     if rs != cr.get("run_size") or (cmd.get("run_size") is not None and cmd.get("run_size") != cr.get("run_size")):
         probs.append(f"run size {rs} (command line {cmd.get('run_size')}) != {cr.get('run_size')}")
     rel = resolved.get("release_events")
@@ -1801,6 +2406,18 @@ def tracking_population_problems(rec: dict, cname: str, meta: dict, jobs=None, r
         if set(ref_real) != want_set or empty:
             probs.append("reference tables are not every per-run table of the frozen reference for these runs"
                          + (f" (no tables for {empty[:3]})" if empty else ""))
+    # r9 H10 (decision 2): EVERY reference table the report read is bound by sha256 to the reference manifest of the
+    # launch record (not only the frozen sample), and must still be that file on disk (a table replaced after a
+    # passing report is refused); in production it must also still be read-only
+    man = (rec.get("reference_manifest") or {}).get("files")
+    if man is not None:
+        bad = sorted(k for k, h in ref_real.items() if (man.get(k) or {}).get("sha256") != h)
+        if bad:
+            probs.append(f"{len(bad)} reference table(s) read are not in the reference manifest or differ from it "
+                         f"(sha256), e.g. {bad[0]}")
+        probs += vm.manifest_file_problems(man, sorted(ref_real), _is_production_cached(rec), "reference tables now")
+    elif _is_production_cached(rec):
+        probs.append("the launch record has no reference manifest (freeze --reference-manifest)")
     want_cand = {}
     for r in runs:
         st = unit_state(rec, cr, "digitization", int(r), jobs)
@@ -1808,15 +2425,19 @@ def tracking_population_problems(rec: dict, cname: str, meta: dict, jobs=None, r
             probs.append(f"candidate run {r}: digitization not accepted ({st['state']})")
             continue
         base = Path(cr["version_dir"]) / "runs" / str(r)
+        have = set()
         for e in st["rec"].get("outputs") or []:
             if str(e.get("path", "")).split("/")[0] in TB_OBJECTS and str(e.get("path", "")).endswith(".parquet"):
                 want_cand[os.path.realpath(base / e["path"])] = e.get("sha256")
+                have.add(str(e["path"]).split("/")[0])
+        if have != set(TB_OBJECTS):     # r9 MEDIUM: each of the four tables of each run, independently of the report
+            probs.append(f"candidate run {r}: accepted digitization lists no table for {sorted(set(TB_OBJECTS) - have)}")
     if {os.path.realpath(k): v for k, v in cand_got.items()} != want_cand:
         probs.append("candidate tables differ from the accepted digitization outputs (set or sha256)")
     return probs
 
 
-def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
+def tracking_bound_problems(rec: dict, cname: str, tb: Path, got: dict | None = None) -> list[str]:
     """P5 binds only as the verifier's production_tracking_bound result for THIS campaign, the frozen run list and
     this launch record, passing, with at least one conclusive bin (Codex re-review finding 1/3).
     Compatibility of older records (C8, Codex r7 finding 13; the schema stays colliderml.v23.launch/1): a record that
@@ -1828,16 +2449,19 @@ def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
     if not tb.exists():
         return ["tracking_bound.json missing"]
     try:
-        doc = json.loads(tb.read_text())
-    except ValueError as e:
+        doc, sha = json_once(tb)        # r9 H11: one read; got["sha256"] is the hash of the bytes validated here
+    except (OSError, ValueError) as e:
         return [f"unreadable: {e}"]
+    if got is not None:
+        got["sha256"] = sha
     probs = []
     meta = doc.get("meta") or {}
-    res = [r for r in doc.get("results") or [] if r.get("check") == "production_tracking_bound"]
+    res = [r for r in doc.get("results") or [] if isinstance(r, dict) and r.get("check") == "production_tracking_bound"]
     if len(res) != 1 or len(doc.get("results") or []) != 1:
         probs.append("not a production_tracking_bound result")
     if not doc.get("all_pass") or not (res and res[0].get("pass")):
         probs.append("failed")
+    probs += result_invariant_problems(doc, need_units=True)
     if meta.get("campaign") != cname:
         probs.append(f"for campaign {meta.get('campaign')}")
     want = (rec.get("frozen_tracking_sample") or {}).get(cname)
@@ -1848,7 +2472,7 @@ def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
     if meta.get("verifier_sha256") != rec["verifier"]["digests"]:
         probs.append("another verifier")
     n = ((res[0].get("info") or {}).get("n_conclusive_p5_bins") if res else None)
-    if not isinstance(n, int) or n <= 0:
+    if not isinstance(n, int) or isinstance(n, bool) or n <= 0:
         probs.append(f"{n} conclusive P5 bins")
     want_rule = (rec.get("tracking_p5_rule") or {}).get(cname)
     got_rule = ((res[0].get("thresholds") or {}).get("rule") if res else None)
@@ -1856,11 +2480,21 @@ def tracking_bound_problems(rec: dict, cname: str, tb: Path) -> list[str]:
         probs.append(f"the launch record has no P5 rule for {cname} (tracking_p5_rule)")
     elif got_rule != want_rule:
         probs.append(f"P5 rule {got_rule!r} is not the frozen {want_rule!r}")
+    if res and rec.get("mode"):
+        # r9 MEDIUM (the sample binder checks what the full-release binder checks) and H11 (bin evidence); for
+        # records frozen since r8 (reports of earlier verifiers lack these fields)
+        th0, cr0 = res[0].get("thresholds") or {}, camp(rec, cname)
+        if th0.get("runs") != want:
+            probs.append("the result's population (thresholds.runs) is not the frozen sample")
+        n_ev = sum(max(0, min(cr0["run_size"], cr0["release_events"] - r_ * cr0["run_size"])) for r_ in (want or []))
+        if (res[0].get("info") or {}).get("paired_events") != n_ev:
+            probs.append(f"{(res[0].get('info') or {}).get('paired_events')} paired events, the frozen sample has {n_ev}")
+        probs += p5_evidence_problems(res[0], want_rule)
     probs += tracking_population_problems(rec, cname, meta, resolved=(res[0].get("thresholds") or {}) if res else {})
     return probs
 
 
-def tracking_release_problems(rec: dict, cname: str, tr: Path, jobs=None) -> list[str]:
+def tracking_release_problems(rec: dict, cname: str, tr: Path, jobs=None, got: dict | None = None) -> list[str]:
     """C1 (Codex r7 finding 1, R-new-2): the full-release P5 report binds only as the verifier's
     release_tracking_check for THIS campaign and launch record, run by the frozen verifier, passing (which includes
     no P4/P6/P7 failure outside the D2 bins), over runs 0..ceil(release / run size) - 1 with every released event
@@ -1869,30 +2503,45 @@ def tracking_release_problems(rec: dict, cname: str, tr: Path, jobs=None) -> lis
     if not tr.exists():
         return ["tracking_release.json missing (full-release P5 check, PRODUCTION_PLAN section 7)"]
     try:
-        doc = json.loads(tr.read_text())
-    except ValueError as e:
+        doc, sha = json_once(tr)        # r9 H11: one read; got["sha256"] is the hash of the bytes validated here
+    except (OSError, ValueError) as e:
         return [f"unreadable: {e}"]
+    if got is not None:
+        got["sha256"] = sha
     cr = camp(rec, cname)
     probs = []
     meta = doc.get("meta") or {}
-    res = [r for r in doc.get("results") or [] if r.get("check") == "release_tracking_check"]
+    res = [r for r in doc.get("results") or [] if isinstance(r, dict) and r.get("check") == "release_tracking_check"]
     if len(res) != 1 or len(doc.get("results") or []) != 1:
         return ["not a release_tracking_check result"]
     r0 = res[0]
     th, info = r0.get("thresholds") or {}, r0.get("info") or {}
     if not doc.get("all_pass") or not r0.get("pass"):
         probs.append("failed")
+    # r9 H11: counts consistent with the flags, the bins themselves, and no P4/P6/P7 failure outside the D2 bins
+    probs += result_invariant_problems(doc, need_units=True)
+    probs += p5_evidence_problems(r0, (rec.get("tracking_p5_rule") or {}).get(cname))
+    other, d2 = info.get("gate_details_other"), info.get("d2_exceptions_used")
+    if not isinstance(other, list) or not isinstance(d2, list):
+        probs.append("the report does not list its P4/P6/P7 findings (gate_details_other, d2_exceptions_used)")
+    else:
+        allowed = tuple(f"P6 {b}: fake change" for b in th.get("d2_fake_bins") or [])
+        outside = [d for d in other if d not in d2 or not str(d).startswith(allowed or ("\0",))]
+        if outside:
+            probs.append(f"{len(outside)} P4/P6/P7 failure(s) outside the signed exceptions, e.g. {str(outside[0])[:120]}")
     if meta.get("campaign") != cname:
         probs.append(f"for campaign {meta.get('campaign')}")
     if meta.get("launch_digest") != rec["digest"]:
         probs.append("not bound to this launch record")
     if meta.get("verifier_sha256") != rec["verifier"]["digests"]:
         probs.append("another verifier")
-    runs = list(range((cr["release_events"] + cr["run_size"] - 1) // cr["run_size"]))
-    if th.get("runs") != runs or meta.get("runs") != runs:
-        probs.append(f"run list is not every released run 0-{runs[-1]}")
-    if info.get("paired_events") != cr["release_events"]:
-        probs.append(f"{info.get('paired_events')} paired events, the release has {cr['release_events']}")
+    # the paired runs: every released run, or the released runs inside the record's tracking_reference_runs (r10)
+    runs = reference_runs(rec, cname, cr["run_size"], cr["release_events"])
+    if not runs or th.get("runs") != runs or meta.get("runs") != runs:
+        probs.append(f"run list is not every paired released run {runs[:1]}-{runs[-1:]}")
+    n_ev = sum(max(0, min(cr["run_size"], cr["release_events"] - r_ * cr["run_size"])) for r_ in runs)
+    if info.get("paired_events") != n_ev:
+        probs.append(f"{info.get('paired_events')} paired events, the paired runs of the release have {n_ev}")
     n = info.get("n_conclusive_p5_bins")
     if not isinstance(n, int) or n <= 0:
         probs.append(f"{n} conclusive P5 bins")
@@ -1920,7 +2569,84 @@ def decision_problems(rec: dict, decision_files) -> tuple[dict, list[str]]:
             probs.append(f"decision {f} is not an approved decision record of the launch record")
         elif norm[os.path.realpath(f)] != h:
             probs.append(f"decision {f} changed since its approval (sha256)")
+    # r9 MEDIUM: every approved decision record is bound, not one of several
+    absent = sorted(set(norm) - {os.path.realpath(f) for f in decision_files})
+    if decision_files and absent:
+        probs.append(f"{len(absent)} approved decision record(s) not given (--decision), e.g. {absent[0]}")
     return dec, probs
+
+
+# ------------------------------------------------------------------------------------------------ re-hash
+REHASH_NAME = "input_rehash.json"
+REHASH_SCHEMA = "colliderml.v23.rehash/1"
+
+
+def rehash_expected(rec: dict, cname: str) -> dict:
+    """realpath -> frozen sha256 of everything the campaign reads from outside: every parent file with a frozen
+    sha256 (the Release 1 Geant4 inputs, generator_particles), the truth base, and the campaign's reference tables."""
+    cr = camp(rec, cname)
+    want = {}
+    for ps in (cr.get("parents") or {}).values():
+        for e in ps.values():
+            for f in (e.get("files") or {}).values():
+                if f.get("sha256"):
+                    want[f["realpath"]] = f["sha256"]
+    for m in ((cr.get("truth_base") or {}).get("shards") or {}).values():
+        if m.get("sha256"):
+            want[m["realpath"]] = m["sha256"]
+    ref = ((rec.get("tracking_reference") or {}).get(cname) or {}).get("version_dir")
+    if ref:
+        pre = os.path.realpath(ref).rstrip("/") + "/"
+        want.update({f: m["sha256"] for f, m in ((rec.get("reference_manifest") or {}).get("files") or {}).items()
+                     if f.startswith(pre)})
+    return want
+
+
+def rehash(rec: dict, cname: str, workers: int, journal: str | None = None, out: str | None = None) -> int:
+    """Full re-hash before a release (decisions 2 and 8): every file of rehash_expected is read again (parallel,
+    resumable through a journal as v23_manifest.py hash) and compared with the launch record. Writes the receipt
+    <verification dir>/input_rehash.json, which release inventory and the finalizer require; an earlier receipt is
+    moved aside first."""
+    cr = camp(rec, cname)
+    vd = Path(cr.get("verification_dir") or Path(cr["version_dir"]) / "verification")
+    out_p = Path(out) if out else vd / REHASH_NAME
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+    if out_p.exists():
+        os.rename(out_p, f"{out_p}.superseded.{datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%S')}.{os.getpid()}")
+    want = rehash_expected(rec, cname)
+    res = vm.hash_files(sorted(want), journal or str(out_p.with_suffix(".journal")), workers)
+    bad = [f"{f}: {(res['entries'].get(f) or {}).get('sha256')} != frozen {h}" for f, h in sorted(want.items())
+           if (res["entries"].get(f) or {}).get("sha256") != h]
+    doc = {"schema": REHASH_SCHEMA, "campaign": cname, "launch_digest": rec["digest"], "n_files": len(want),
+           "expected_sha256": hashlib.sha256(canonical(want)).hexdigest(), "mismatches": bad[:200],
+           "n_mismatches": len(bad), "errors": res["errors"][:200], "all_match": bool(want) and not bad and not res["errors"],
+           "written_utc": datetime.datetime.utcnow().isoformat() + "Z"}
+    out_p.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
+    print("\n".join((bad + res["errors"])[:50]))
+    print(f"rehash {cname}: {len(want)} file(s), {len(bad)} mismatch(es), {len(res['errors'])} error(s) -> {out_p}")
+    return 0 if doc["all_match"] else 1
+
+
+def rehash_problems(rec: dict, cname: str, path: Path, got: dict | None = None) -> list[str]:
+    """The re-hash receipt binds only for this launch record and campaign, over exactly the frozen file set, with
+    every sha256 equal; one read (got["sha256"] = the hash of the bytes validated)."""
+    if not Path(path).exists():
+        return [f"{Path(path).name} missing (v23_control.py rehash)"]
+    try:
+        doc, sha = json_once(path)
+    except (OSError, ValueError) as e:
+        return [f"unreadable: {e}"]
+    if got is not None:
+        got["sha256"] = sha
+    want = rehash_expected(rec, cname)
+    probs = []
+    if doc.get("schema") != REHASH_SCHEMA or doc.get("campaign") != cname or doc.get("launch_digest") != rec["digest"]:
+        probs.append("not a re-hash receipt of this campaign and launch record")
+    if doc.get("all_match") is not True or doc.get("n_mismatches") != 0 or doc.get("errors"):
+        probs.append("the re-hash found files that differ from the launch record")
+    if doc.get("n_files") != len(want) or doc.get("expected_sha256") != hashlib.sha256(canonical(want)).hexdigest():
+        probs.append("the re-hash covered another file set than the launch record's")
+    return probs
 
 
 def release_inventory(rec, cname, out, verification_dir, decision_files, jobs_n) -> int:
@@ -1931,7 +2657,11 @@ def release_inventory(rec, cname, out, verification_dir, decision_files, jobs_n)
     these summaries; P5 bound; approved decision records; the public card, configs and marker hashed."""
     cr = camp(rec, cname)
     v = Path(cr["version_dir"])
+    # r9 MEDIUM: live identity and production-mode validation, as every other release step (check), and the
+    # manifest destination classified itself (H3)
+    pre = [f"live identity: {x}" for x in check(rec, images=False)] + publication_root_problems(rec, out)
     probs, D = release_problems(rec, cname, verification_dir, decision_files, jobs_n, finalized=True)
+    probs = pre + probs
     if probs:
         print("\n".join(probs[:200]))
         print(f"inventory: {len(probs)} problem(s); no manifest written")
@@ -2005,6 +2735,38 @@ def _baseline_problems(rec: dict, cr: dict) -> list[str]:
     return probs
 
 
+def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]:
+    """r9 H11: publication re-validates the evidence the manifest was written from. Every verification file must
+    still have the sha256 the manifest recorded (a report replaced after inventory is refused), every required
+    report must be in the manifest, and the tracking binders are evaluated again (reference tables and candidate
+    outputs as they are now)."""
+    cr = camp(rec, cname)
+    vd = Path(cr.get("verification_dir") or Path(cr["version_dir"]) / "verification").resolve()
+    ver = man.get("verification_sha256")
+    if not isinstance(ver, dict):
+        return ["the manifest has no verification_sha256"]
+    names = {"release_reductions": "release_reductions.json", "tracking_bound": "tracking_bound.json",
+             "tracking_release": "tracking_release.json", "input_rehash": REHASH_NAME}
+    need = {str(i) for i in units_of(cr, "package_parquet")} | {"release_reductions"}
+    need |= {"tracking_bound"} if rec.get("require_tracking_bound", True) else set()
+    need |= {"tracking_release"} if rec.get("require_tracking_release", False) else set()
+    need |= {"input_rehash"} if rec.get("require_release_rehash") else set()
+    probs = [f"the manifest lacks the verification evidence {k}" for k in sorted(need - set(ver))]
+    for k, h in sorted(ver.items()):
+        f = vd / (names[k] if k in names else f"chunk{k}.json")
+        try:
+            now = sha256_file(f)
+        except OSError as e:
+            probs.append(f"verification evidence {f.name}: {e}"); continue
+        if now != h:
+            probs.append(f"verification evidence {f.name} changed since the inventory (sha256)")
+    if not probs and rec.get("require_tracking_bound", True):
+        probs += [f"P5: {x}" for x in tracking_bound_problems(rec, cname, vd / "tracking_bound.json")]
+    if not probs and rec.get("require_tracking_release", False):
+        probs += [f"P5 full release: {x}" for x in tracking_release_problems(rec, cname, vd / "tracking_release.json")]
+    return probs
+
+
 def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_n) -> int:
     """Publication as one transaction: the manifest bytes are read ONCE, checked (digest, campaign, launch record)
     and those bytes are published; the staging tree and the public files are rehashed against it; produced shards
@@ -2023,6 +2785,7 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
         probs.append(f"manifest is for {man.get('campaign')} / launch {str(man.get('launch_record_digest'))[:12]}")
     if not (v / rp.FREEZE).exists():
         probs.append(f"{v / rp.FREEZE} missing: the version must stay frozen after finalization")
+    probs += verification_receipt_problems(rec, cname, man)
     if not probs:
         probs += _check_tree_against(man, v / "parquet", jobs_n)
         probs += _check_meta_against(man, v)
@@ -2102,6 +2865,10 @@ def release_rollback(rec, cname, published_root, jobs_n: int = 16) -> int:
     cr = camp(rec, cname)
     v = Path(cr["version_dir"])
     tgt = _published_dir(cr, published_root)
+    hit = publication_root_problems(rec, published_root, tgt)
+    if hit:
+        print("\n".join(hit))
+        return 1
     if not tgt.parent.exists():
         print(f"nothing published from {v} under {tgt.parent}")
         return 1
@@ -2185,6 +2952,9 @@ def unit_check(rec: dict, config: str, units: str) -> int:
         us, probs = [], probs + [f"invalid unit list {units!r}"]
     expected = set(units_of(cr, stage))
     jobs, cache = live_jobs(), {}
+    if is_production_record(rec):
+        probs += staging_marker_problems(cname, cr)         # r9 H7, again on the node that writes
+    probs += first_block_problems(rec, cname, stage, [u for u in us if u in expected])
     for u in us:
         if u not in expected:
             probs.append(f"{stage} {u}: not an expected unit")
@@ -2216,7 +2986,7 @@ def verify_chunk_cmd(rec: dict, record_path: str, cname: str, i: int, tmpdir: st
             os.rename(f, out.parent / "attempts" / f"{f.name}.{stamp}")
     v = Path(cr["version_dir"])
     vdir = Path(rec["verifier"]["dir"])
-    cmd = [sys.executable, str(vdir / "chunk_verify.py"), "chunk", "--release-root", str(v), "--prefix", cr["prefix"],
+    cmd = [sys.executable, "-B", str(vdir / "chunk_verify.py"), "chunk", "--release-root", str(v), "--prefix", cr["prefix"],
            "--runs-root", str(v / "runs"), "--objects", ",".join(list(cr["objects"]) + list(cr["carried_objects"])),
            "--out", str(out), "--chunk", str(i), "--chunk-size", str(cr["chunk_size"]),
            "--release-events", str(cr["release_events"]), "--run-size", str(cr["run_size"]),
@@ -2227,11 +2997,18 @@ def verify_chunk_cmd(rec: dict, record_path: str, cname: str, i: int, tmpdir: st
         cmd += ["--truth-base", cr["truth_base"]["dir"]]
     if tmpdir:
         cmd += ["--tmpdir", tmpdir]
+    env = verifier_env()        # r9 H9: sources only (no bytecode read or written), digests checked before and after
     with open(log, "w") as fh:
         fh.write(" ".join(cmd) + "\n")
         fh.flush()
-        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT).returncode
+        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env).returncode
+    try:
+        os.rmdir(env["PYTHONPYCACHEPREFIX"])
+    except OSError:
+        pass
     ok, why = verification_current(rec, cr, i, jobs)
+    if _verifier_digests(str(vdir)) != rec["verifier"]["digests"] or verifier_tree_problems(str(vdir)):
+        ok, why = False, ["the verifier files changed while the chunk was verified"] + why
     print(f"verify-chunk {cname} {i}: verifier rc {rc}, report {'current and passing' if ok else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and ok) else 1
 
@@ -2241,7 +3018,13 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("freeze"); p.add_argument("spec"); p.add_argument("--out", required=True)
-    p.add_argument("--authorization", help="the lead's authorization JSON (outside the repo)")
+    p.add_argument("--authorization", help="the lead's authorization JSON (outside the repo, mode 0440 or stricter)")
+    p.add_argument("--authorization-sha256", help="sha256 of the authorization file, as given by the lead; the file "
+                                                  "is read once and must have it")
+    p.add_argument("--reference-manifest", help="sealed manifest of the tracking reference tables "
+                                                "(v23_manifest.py seal --kind reference); required in production")
+    p.add_argument("--input-manifest", help="sealed manifest of the Release 1 Geant4 inputs "
+                                            "(v23_manifest.py seal --kind inputs); required in production")
     p = sub.add_parser("check"); p.add_argument("record"); p.add_argument("--no-images", action="store_true")
     p = sub.add_parser("expect"); p.add_argument("record"); p.add_argument("--campaign")
     for name in ("status", "plan", "audit"):
@@ -2269,11 +3052,29 @@ def main(argv=None) -> int:
     p.add_argument("--manifest"); p.add_argument("--verification-dir"); p.add_argument("--decision", action="append", default=[])
     p.add_argument("--remote-listing"); p.add_argument("--no-portal", action="store_true"); p.add_argument("--jobs", type=int, default=16)
     p.add_argument("--min-free-inodes", type=int, default=50000)
+    p = sub.add_parser("rehash", help="full re-hash of the Release 1 inputs and reference tables against the launch "
+                                      "record, before a release (parallel, resumable; run on a compute node)")
+    p.add_argument("record"); p.add_argument("--campaign", required=True); p.add_argument("--workers", type=int, default=64)
+    p.add_argument("--journal"); p.add_argument("--out")
+    for name, sp in sub.choices.items():
+        if name != "freeze":
+            sp.add_argument("--launch-digest", help="the pinned digest of the launch record (printed by freeze); "
+                                                    f"required for a production record, default ${DIGEST_ENV}")
     a = ap.parse_args(argv)
 
     if a.cmd == "freeze":
-        return freeze(a.spec, a.out, a.authorization)
-    rec = load_record(a.record)
+        return freeze(a.spec, a.out, a.authorization, a.authorization_sha256, a.reference_manifest, a.input_manifest)
+    rec = load_record(a.record, a.launch_digest)
+    pin_probs = record_pin_problems(rec, a.record, a.launch_digest)
+    if pin_probs:
+        print("\n".join(pin_probs + production_record_problems(rec)))
+        return 1
+    if a.cmd == "rehash":
+        probs = check(rec, images=False)
+        if probs:
+            print("\n".join(probs))
+            return 1
+        return rehash(rec, a.campaign, a.workers, a.journal, a.out)
     if a.cmd == "check":
         probs = check(rec, images=not a.no_images)
         print("\n".join(probs) or f"launch record {rec['digest']}: live identity ok")
@@ -2358,6 +3159,9 @@ def main(argv=None) -> int:
         # C4: never dispatch into a production staging root without a production authorization (check() has the
         # same rule; repeated here so a change to check() cannot drop it)
         probs += [x for x in production_record_problems(rec) if x not in probs]
+        if is_production_record(rec) and a.stage != VERIFY:
+            probs += staging_marker_problems(a.campaign, cr)        # r9 H7: before an allocation is spent
+        probs += first_block_problems(rec, a.campaign, a.stage, units)   # r9 MEDIUM: the first-block stop
         expected = set(units_of(cr, "package_parquet" if a.stage == VERIFY else a.stage))
         if not units:
             probs.append("empty unit list")
@@ -2403,9 +3207,13 @@ def main(argv=None) -> int:
             cmd = ["sbatch", "-A", a.account, "-C", "cpu", "-q", a.qos, "-N", str(a.nodes), "-t", a.time,
                    "-J", f"v23-{a.campaign}-{a.stage}", "--wrap",
                    f"export COLLIDERML_APPROVED_SHA={rec['approved_sha']} COLLIDERML_UNITS_SHA256={digest} "
-                   f"COLLIDERML_LAUNCH_RECORD={recp} COLLIDERML_CAMPAIGN={a.campaign}; "
+                   f"COLLIDERML_LAUNCH_RECORD={recp} COLLIDERML_CAMPAIGN={a.campaign} "
+                   # r9 H1/H2: the job carries the record's digest and the one authorization sha256, not only the
+                   # path; every worker command compares the record it reads with them (load_record)
+                   f"{DIGEST_ENV}={rec['digest']} {AUTH_SHA_ENV}={rec.get('authorization_sha256') or ''}; "
                    f"cd {REPO} && [ \"$(git rev-parse HEAD)\" = {rec['approved_sha']} ] && "
-                   f"{sys.executable} {REPO}/scripts/production/v23_control.py check {recp} && {body}"]
+                   f"{sys.executable} {REPO}/scripts/production/v23_control.py check {recp} "
+                   f"--launch-digest {rec['digest']} && {body}"]
             print(" ".join(cmd))
             if not a.submit:
                 return 0

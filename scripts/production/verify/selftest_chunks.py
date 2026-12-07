@@ -58,7 +58,9 @@ def split_native(clean: Path, native: Path, out: Path, nev: int):
         for f_, b in FMAP.items():
             arr[b] = ak.Array([[float(x) if x is not None else np.nan for x in vt.column(f_)[i].as_py()] for i in sel])
         with uproot.recreate(d / "performance_vertexing.root") as f:
-            f["vertexing"] = arr
+            # a TTree in every uproot version (from 5.7, f["vertexing"] = arr writes an RNTuple)
+            f.mktree("vertexing", {k: ("var * float64" if isinstance(x, ak.Array) else x.dtype) for k, x in arr.items()})
+            f["vertexing"].extend(arr)
     return out
 
 
