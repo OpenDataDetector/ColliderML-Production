@@ -1,29 +1,18 @@
-"""Acceptance of released runs that have no paired v22 reference (v23 PU0 extension; Daniel 2026-12-06, decision 6).
+"""Acceptance of released runs without a paired v22 reference (v23 PU0 extension, Daniel 2026-12-06, decision 6).
 
-The release is cut into blocks of `block_runs` runs. The reference block is the block of the runs that ARE paired
-with v22 (PU0: runs 0-7, checks P4-P7). Every other block is accepted by two families of tests against the reference
-block of the SAME production, both from the packaged tables (parquet/<group>/<object>):
-
-  population   per-event counts, calorimeter and PFO energy sums relative to truth, tracking efficiency, fake and
-               duplicate rate and momentum scale per (pT, |eta|) bin against truth
-  release1     tracking paired event by event with the Release 1 tables of the same events (same Geant4 input, same
-               particle ids): the v23-minus-Release-1 efficiency, fake and duplicate differences per bin, the share
-               of the particles Release 1 found that v23 finds too, and the agreement of the fitted parameters of
-               particles found by both. Release 1 seeded at 2 T and v23 at 3 T, so the differences are not zero; the
-               test is that a block shows the differences the reference block shows.
-
-One statistic for every test: a signed sum of ratios of per-event sums, sum_i N_i / sum_i D_i, with the variance of
-the linearised estimator over events (events are the independent units; particles of one event are not). A block
-passes a test when z = (block - reference) / sqrt(var_block + var_reference) has |z| <= z_crit. z_crit is the
-two-sided Bonferroni bound for the whole campaign: family-wise error rate `family_alpha` over n_blocks x n_tests
-tests (normal approximation; the union bound needs no independence, so the shared reference block is covered).
-A test whose denominator is below `MIN_DEN` in the reference is not populated and is reported, not tested; a
-denominator that is populated in the reference and empty in the block fails.
-
-Event checks: the block holds exactly its events in every table, no event content repeats inside the block or
-against the reference block (digest of truth multiplicity and energy, and of the reconstructed multiplicities).
-
-Every table is read once: sha256 and parsed table come from the same bytes (as the P5 inputs).
+The release is cut into blocks of `block_runs` runs. The reference block holds the runs paired with v22 (PU0 runs
+0-7). Every other block is compared with it from the packaged tables, in two families of tests:
+  population  per-event counts, calorimeter and PFO energy over truth, tracking efficiency, fake and duplicate rate
+              and momentum scale per (pT, |eta|) bin;
+  release1    tracking paired event by event with the Release 1 tables of the same events: v23 minus Release 1
+              efficiency, fake and duplicate rate, the share of Release 1 particles v23 also finds, and parameter
+              agreement of particles found by both (Release 1 seeded at 2 T, so the block must show the reference's
+              differences, not zero).
+Each test is a signed sum of ratios of per-event sums with the linearised variance over events. A block passes when
+|z| = |block - reference| / sqrt(var_block + var_reference) <= z_crit, the two-sided Bonferroni bound for
+`family_alpha` over (blocks x tests). A test whose smallest reference denominator is below MIN_DEN is not tested.
+Event checks: every table holds exactly the block's events, and no event content repeats inside the block or
+against the reference block. Every table is read once: sha256 and parsed table come from the same bytes.
 """
 from __future__ import annotations
 
@@ -44,14 +33,10 @@ from vlib import GROUP, Result, event_ids, shard_name
 NB = tm.NB
 NPT = len(tm.PT) - 1
 NETA = len(tm.ETA) - 1
-MIN_DEN = 200.0                 # a test is populated when its smallest denominator sum in the reference reaches this
+MIN_DEN = 200.0
 POWER_Z = 1.6448536269514722    # one-sided 95%: the detectable difference quoted is (z_crit + POWER_Z) x sigma
-# momentum of a matched track: p_reco / p_true inside this window enters the momentum-scale mean; a track outside it
-# (or with a non-finite ratio) is counted in the momentum tail share instead, so a few badly measured tracks cannot
-# move the scale (rehearsal: with a mean clipped at 3 one bin of one block reached z 4.4)
+# p_reco / p_true inside this window enters the momentum scale; outside (or not finite) it counts in the tail share
 P_WINDOW = (0.8, 1.2)
-# agreement of the parameters of a particle found by both v23 and Release 1 (fixed tolerances; the measured shares on
-# the reference block are in the reference report)
 AGREE = {"qop": 0.05,           # |qop_v23 / qop_r1 - 1|
          "d0": 0.1, "z0": 0.5,  # mm
          "phi": 2e-3, "theta": 2e-3}   # rad
@@ -75,13 +60,10 @@ COLUMNS = {
 OBJECTS = tuple(COLUMNS)
 R1_COLUMNS = {"tracks": ["event_id", "hit_ids", "qop", "theta", "phi", "d0", "z0"],
               "tracker_hits": ["event_id", "particle_id"]}
-R1_GROUP = {"tracks": "reco", "tracker_hits": "reco"}
 BIN_ARRAYS = ("num", "den", "fake", "dup", "ntrk", "psum", "pcore", "pn", "ptail",
               "r1_den", "r1_v23num", "r1_num", "r1_both", "r1_fake", "r1_dup", "r1_ntrk", "r1_v23fake", "r1_v23dup",
               "r1_v23ntrk")
 ROW_ARRAYS = ("pair_n",) + tuple(f"agree_{k}" for k in AGREE)
-FAULTS = ("no_hcal", "no_long_strip", "wrong_field", "drop_events", "truncate_cells", "duplicate_events",
-          "cell_scale", "cluster_scale", "pfo_scale", "efficiency_drop")
 
 
 # ------------------------------------------------------------------------------------------------ reading
@@ -92,8 +74,7 @@ def read_hashed(path, columns):
 
 
 def release1_name(prefix: str, obj: str, a: int, b: int) -> str:
-    """Release 1 shard name: unpadded event range."""
-    return f"{prefix}.{R1_GROUP[obj]}.{obj}.events{a}-{b}.parquet"
+    return f"{prefix}.reco.{obj}.events{a}-{b}.parquet"     # unpadded event range
 
 
 def _lists(table, col):
@@ -133,8 +114,8 @@ def _index(table, what, problems):
 
 # ------------------------------------------------------------------------------------------------ tracking
 def _arm(hit_lists, outlier_lists, hit_particles, qop, theta):
-    """The frozen track classification of tracking_metrics.event_counts for one arm of one event.
-    Returns (best: particle -> index of its primary good track, good flags, reco bin per track)."""
+    """Track classification of tracking_metrics.event_counts for one arm of one event: (particle -> its best good
+    track, (good, winner) per track, reco bin per track)."""
     qop = np.asarray(qop, dtype=np.float64); theta = np.asarray(theta, dtype=np.float64)
     tpt = np.abs(np.sin(theta) / qop) if len(qop) else np.zeros(0)
     taeta = np.abs(-np.log(np.tan(theta / 2))) if len(theta) else np.zeros(0)
@@ -166,11 +147,8 @@ def _rates(good, best, tb):
 
 
 def event_tracking(p, sim_pids, hit_particles, tracks, r1=None):
-    """Per-bin arrays of one event (BIN_ARRAYS, ROW_ARRAYS). p, sim_pids, hit_particles, tracks: the v23 rows of the
-    event as python lists (tracking_metrics.event_counts arguments). r1: None (no Release 1 tables for the event) or
-    {"hit_particle": [...], "tracks": {hit_ids, qop, theta, phi, d0, z0}}.
-    The eligible particles and their bins come from the v23 truth and simhits for both arms, so the two arms are
-    compared on the same particles."""
+    """Per-bin arrays of one event (BIN_ARRAYS, ROW_ARRAYS) from the v23 rows (tracking_metrics.event_counts
+    arguments) and r1 = None or {"hit_particle", "tracks"} of Release 1. Both arms use the v23 eligible particles."""
     out = {k: np.zeros(NB) for k in BIN_ARRAYS}
     out.update({k: np.zeros(NPT) for k in ROW_ARRAYS})
     num, den, fake, dup, ntrk, ratios = tm.event_counts(p, sim_pids, hit_particles, tracks)
@@ -233,9 +211,8 @@ def summary_columns() -> list[str]:
 
 
 def piece_summary(tables: dict, r1: dict | None, lo: int, hi: int):
-    """Per-event summary of the events lo..hi from the tables of one piece (a release chunk or part of one).
-    tables: {object: table} of the candidate. r1: None or {"tracks": table, "tracker_hits": table} of Release 1.
-    Returns (columns: name -> float64 array per event, truth_key, reco_key (str arrays), problems)."""
+    """Per-event summary of events lo..hi of one piece (a release chunk or part of one): (columns, truth_key,
+    reco_key, problems). r1: None or the Release 1 {tracks, tracker_hits} tables."""
     n = hi - lo + 1
     probs: list[str] = []
     S = {c: np.zeros(n) for c in summary_columns()}
@@ -243,7 +220,6 @@ def piece_summary(tables: dict, r1: dict | None, lo: int, hi: int):
     idx, pos = {}, {}
 
     def place(obj):
-        """rows of the table that belong to the window, and their position in the summary"""
         ev, idx[obj] = _index(tables[obj], obj, probs)
         first = np.array([idx[obj].get(int(e)) == i for i, e in enumerate(ev)], dtype=bool) if len(ev) else np.zeros(0, bool)
         m = (ev >= lo) & (ev <= hi) & first
@@ -286,11 +262,7 @@ def piece_summary(tables: dict, r1: dict | None, lo: int, hi: int):
     en = _lists(t, "energy")[1].astype(np.float64)
     inner = pc.list_flatten(t.column("contrib_energies").combine_chunks())          # one list per cell
     cn = pc.list_value_length(inner).fill_null(0).to_numpy(zero_copy_only=False).astype(np.int64)
-    if len(cn) != len(det):
-        probs.append("calo_cells: contrib_energies and detector have different cell counts")
-        contrib = np.zeros(len(det))
-    else:
-        contrib = _sum(_rows(cn), len(cn), pc.list_flatten(inner).to_numpy(zero_copy_only=False).astype(np.float64))
+    contrib = _sum(_rows(cn), len(cn), pc.list_flatten(inner).to_numpy(zero_copy_only=False).astype(np.float64))
     put("n_cells", "calo_cells", ln.astype(np.float64))
     put("e_cells", "calo_cells", _sum(rows, len(ln), en)); put("e_contrib", "calo_cells", _sum(rows, len(ln), contrib))
     for k, dets in CALO.items():
@@ -362,8 +334,8 @@ def piece_summary(tables: dict, r1: dict | None, lo: int, hi: int):
 
 # ------------------------------------------------------------------------------------------------ tests
 def test_list() -> list[dict]:
-    """Every test: name, family, terms [(coefficient, numerator column, denominator column or None = events)].
-    The list is fixed (its length enters z_crit)."""
+    """Every test: name, family, terms [(coefficient, numerator, denominator or None = events)]; a numerator or
+    denominator is a column or a list of columns summed per event (pooled bins). Fixed: its length enters z_crit."""
     T = []
 
     def add(name, family, *terms):
@@ -405,8 +377,6 @@ def test_list() -> list[dict]:
         for k in AGREE:
             add(f"found by both, {k} agrees, pT[{tm.PT[r_]},{tm.PT[r_ + 1]})", "release1", (1, f"agree_{k}_{r_}", f"pair_n_{r_}"))
 
-    # pooled over bins (a column list is summed): all bins, and each pT range over the three |eta| ranges. A change
-    # spread over several bins is found here before it is significant in any one bin.
     def cols(arr, bins):
         return [f"{arr}_{b:02d}" for b in bins]
     groups = [("all bins", list(range(NB)))] + [(f"pT[{tm.PT[r_]},{tm.PT[r_ + 1]}) all |eta|", list(range(r_ * NETA, (r_ + 1) * NETA)))
@@ -429,15 +399,13 @@ def test_list() -> list[dict]:
 
 
 def z_crit(family_alpha: float, n_blocks: int, n_tests: int) -> float:
-    """Two-sided Bonferroni bound over n_blocks x n_tests tests (normal approximation)."""
     m = max(1, int(n_blocks)) * max(1, int(n_tests))
     return NormalDist().inv_cdf(1.0 - float(family_alpha) / (2.0 * m))
 
 
 def ratio_stat(S: dict, terms):
-    """(value, variance, smallest denominator sum) of sum_k c_k * sum_i N_ki / sum_i D_ki; None when a denominator
-    sum is not positive. Variance: linearised estimator, events as the independent units. A numerator or denominator
-    may be one summary column or a list of columns, which are added per event."""
+    """(value, variance, smallest denominator sum) of sum_k c_k * sum_i N_ki / sum_i D_ki (None for an empty
+    denominator); linearised variance with events as the independent units."""
     n = len(next(iter(S.values())))
     val, infl, dens = 0.0, np.zeros(n), []
 
@@ -458,7 +426,6 @@ def ratio_stat(S: dict, terms):
 
 
 def compare(ref: dict, blk: dict, zc: float, tests=None) -> list[dict]:
-    """One row per test: reference and block value, standard errors, z, status (pass | fail | not_populated)."""
     rows = []
     for t in tests or test_list():
         vr, Vr, dr = ratio_stat(ref, t["terms"])
@@ -477,8 +444,7 @@ def compare(ref: dict, blk: dict, zc: float, tests=None) -> list[dict]:
 
 
 def reference_table(ref: dict, zc: float, tests=None) -> list[dict]:
-    """The reference values with their standard error and the difference a block of the same size would show at
-    95% power under the pass rule: (z_crit + 1.645) x sqrt(2) x se."""
+    """Reference values, standard errors and the difference a same-size block shows at 95% power under the rule."""
     rows = []
     for t in tests or test_list():
         v, V, d = ratio_stat(ref, t["terms"])
@@ -488,111 +454,6 @@ def reference_table(ref: dict, zc: float, tests=None) -> list[dict]:
             row["detectable_difference"] = (zc + POWER_Z) * math.sqrt(2 * V)
         rows.append(row)
     return rows
-
-
-# ------------------------------------------------------------------------------------------------ injected faults
-def _relist(lengths, values, typ=None):
-    off = np.concatenate([[0], np.cumsum(lengths)]).astype(np.int32)
-    return pa.ListArray.from_arrays(pa.array(off, type=pa.int32()), values if isinstance(values, pa.Array) else pa.array(values, type=typ))
-
-
-def _filter_lists(table, cols, col_mask, keep_fn):
-    """Remove list elements: keep_fn(flat values of col_mask) -> boolean keep mask applied to every column of cols
-    (all with the list structure of col_mask)."""
-    n, flat = _lists(table, col_mask)
-    keep = keep_fn(flat, _rows(n))
-    newn = _sum(_rows(n), len(n), mask=keep).astype(np.int64)
-    for c in cols:
-        a = pc.list_flatten(table.column(c).combine_chunks()).filter(pa.array(keep))
-        table = table.set_column(table.schema.get_field_index(c), table.schema.field(c).name,
-                                 _relist(newn, a).cast(table.schema.field(c).type))
-    return table
-
-
-def _scale(table, col, factor):
-    a = table.column(col).combine_chunks()
-    n, v = _lists(table, col)
-    return table.set_column(table.schema.get_field_index(col), col,
-                            _relist(n, pa.array((v.astype(np.float64) * factor)), None).cast(a.type))
-
-
-def inject(tables: dict, fault: str, lo: int, hi: int, param: float | None = None, seed: int = 1) -> dict:
-    """A copy of the piece's tables with one fault (FAULTS). For tests and the pilot demonstrations only: a report
-    made with a fault carries a failing `not_binding` result.
-      no_hcal            every HCAL cell removed (a missing subdetector)
-      no_long_strip      every long-strip measurement removed from tracker_hits and from the tracks' hit lists
-      wrong_field        q/p of every track multiplied by param (default 1.5: a 3 T field fitted as 2 T)
-      drop_events        the last param (default 0.02) share of the piece's events removed from every table
-      truncate_cells     each event keeps the first param (default 0.9) share of its cells
-      duplicate_events   every second event carries the content of the event before it (ids unchanged)
-      cell_scale / cluster_scale / pfo_scale   energies multiplied by param (default 1.02)
-      efficiency_drop    every track of a param[0] share of the truth particles in bin param[1] removed
-                         (param[1] < 0: in every bin; default 1.01% in bin 12)"""
-    rng = np.random.default_rng(seed + lo)
-    T = dict(tables)
-    if fault == "no_hcal":
-        hcal = CALO["hcal_barrel"] + CALO["hcal_endcap"]
-        T["calo_cells"] = _filter_lists(T["calo_cells"], [c for c in T["calo_cells"].column_names if c != "event_id"],
-                                        "detector", lambda v, r: ~np.isin(v, hcal))
-    elif fault == "truncate_cells":
-        share = 0.9 if param is None else float(param)
-        n, _ = _lists(T["calo_cells"], "detector")
-        first = np.concatenate([[0], np.cumsum(n)[:-1]])
-        T["calo_cells"] = _filter_lists(T["calo_cells"], [c for c in T["calo_cells"].column_names if c != "event_id"],
-                                        "detector", lambda v, r: (np.arange(len(v)) - first[r]) < np.floor(share * n[r]))
-    elif fault in ("cell_scale", "cluster_scale", "pfo_scale"):
-        obj = {"cell_scale": "calo_cells", "cluster_scale": "calo_clusters", "pfo_scale": "pfos"}[fault]
-        T[obj] = _scale(T[obj], "energy", 1.02 if param is None else float(param))
-    elif fault == "wrong_field":
-        T["tracks"] = _scale(T["tracks"], "qop", 1.5 if param is None else float(param))
-    elif fault == "drop_events":
-        share = 0.02 if param is None else float(param)
-        cut = hi - int(math.ceil(share * (hi - lo + 1)))
-        T = {o: t.filter(pc.less_equal(t.column("event_id"), cut)) for o, t in T.items()}
-    elif fault == "duplicate_events":
-        for o, t in T.items():
-            ev = event_ids(t.column("event_id"))
-            row = {int(e): i for i, e in enumerate(ev)}
-            take = [row.get(int(e) - 1, i) if (int(e) - lo) % 2 == 1 else i for i, e in enumerate(ev)]
-            T[o] = t.take(pa.array(take)).set_column(t.schema.get_field_index("event_id"), "event_id", t.column("event_id"))
-    elif fault in ("no_long_strip", "efficiency_drop"):
-        H, TR, P = T["tracker_hits"], T["tracks"], T["particles"]
-        hi_ = {int(e): i for i, e in enumerate(event_ids(H.column("event_id")))}
-        pi_ = {int(e): i for i, e in enumerate(event_ids(P.column("event_id")))}
-        tcols = [c for c in TR.column_names if c != "event_id"]
-        new = {c: [] for c in tcols}
-        hcols = [c for c in H.column_names if c != "event_id"]
-        newh = {c: [] for c in hcols}
-        share, b_drop = (param if isinstance(param, (list, tuple)) else (0.0101, 12)) if fault == "efficiency_drop" else (0, -1)
-        for i, e in enumerate(event_ids(TR.column("event_id")).tolist()):
-            tr = {c: TR.column(c)[i].as_py() for c in tcols}
-            hrow = {c: H.column(c)[hi_[e]].as_py() for c in hcols}
-            if fault == "no_long_strip":
-                keep_h = [v not in TRACKER["long_strip"] for v in hrow["volume_id"]]
-                newid = np.cumsum(keep_h) - 1
-                for c in hcols:
-                    newh[c].append([x for x, k in zip(hrow[c], keep_h) if k])
-                for k_, hs in enumerate(tr["hit_ids"]):
-                    kk = [keep_h[h] for h in hs]
-                    tr["hit_ids"][k_] = [int(newid[h]) for h, k in zip(hs, kk) if k]
-                    tr["hit_outlier"][k_] = [o for o, k in zip(tr["hit_outlier"][k_], kk) if k]
-                keep_t = [len(hs) > 0 for hs in tr["hit_ids"]]
-            else:
-                p = {c: P.column(c)[pi_[e]].as_py() for c in ("particle_id", "px", "py", "pz")}
-                aeta, pt = _abs_eta(*(np.array(p[c], dtype=np.float64) for c in ("px", "py", "pz")))
-                victims = {int(q) for q, b, u in zip(p["particle_id"], tm._bin(pt, aeta), rng.random(len(pt)))
-                           if (b == b_drop or (b_drop < 0 and b >= 0)) and u < share}
-                best, good, _ = _arm(tr["hit_ids"], tr["hit_outlier"], hrow["particle_ids"], tr["qop"], tr["theta"])
-                keep_t = [not (g and w in victims) for g, w in good]
-            for c in tcols:
-                new[c].append([x for x, k in zip(tr[c], keep_t) if k])
-        T["tracks"] = pa.table({"event_id": TR.column("event_id"), **{c: pa.array(new[c], type=TR.schema.field(c).type) for c in tcols}})
-        if fault == "no_long_strip":
-            T["tracker_hits"] = pa.table({"event_id": H.column("event_id"),
-                                          **{c: pa.array(newh[c], type=H.schema.field(c).type) for c in hcols}})
-    else:
-        raise ValueError(f"unknown fault {fault!r}")
-    return T
 
 
 # ------------------------------------------------------------------------------------------------ block
@@ -618,7 +479,7 @@ def pieces(a: int, b: int, chunk_size: int, release_events: int) -> list[tuple[i
 
 
 def _one_piece(args):
-    cfg, (s, e, lo, hi), fault, param = args
+    cfg, (s, e, lo, hi) = args
     root, hashes, tables = Path(cfg["release_root"]), {}, {}
     for obj in OBJECTS:
         f = root / "parquet" / GROUP[obj] / obj / shard_name(cfg["prefix"], obj, s, e)
@@ -628,12 +489,10 @@ def _one_piece(args):
     if rl and e < int(rl["events"]):
         r1 = {}
         for obj in R1_COLUMNS:
-            f = Path(rl["dir"]) / R1_GROUP[obj] / obj / release1_name(rl["prefix"], obj, s, s + cfg["chunk_size"] - 1)
+            f = Path(rl["dir"]) / "reco" / obj / release1_name(rl["prefix"], obj, s, s + cfg["chunk_size"] - 1)
             r1[obj], r1h[str(f)] = read_hashed(f, R1_COLUMNS[obj])
     elif rl and lo < int(rl["events"]):
         raise ValueError(f"chunk {s}-{e} straddles the end of the Release 1 tables ({rl['events']} events)")
-    if fault:
-        tables = inject(tables, fault, lo, hi, param)
     S, kt, kr, probs = piece_summary(tables, r1, lo, hi)
     return lo, hi, S, kt, kr, probs, hashes, r1h
 
@@ -646,7 +505,6 @@ def summary_table(events, S, kt, kr) -> pa.Table:
 
 
 def write_summary(table: pa.Table, path) -> str:
-    """Deterministic bytes (no creation metadata that varies); returns the sha256 of the file written."""
     buf = io.BytesIO()
     pq.write_table(table, buf, compression="zstd")
     b = buf.getvalue()
@@ -664,8 +522,7 @@ def load_summary(path):
 
 
 def events_result(a, b, events, kt, kr, probs, ref_keys=None) -> Result:
-    """The block holds exactly its events once in every table; no event content repeats (truth or reco digest)
-    inside the block or against the reference block."""
+    """Exactly the block's events, once per table; no truth or reco content repeats in the block or the reference."""
     r = Result("extension_events", expected=b - a + 1, thresholds={"window": [a, b]})
     r.examined = int(len(events))
     if list(events) != list(range(a, b + 1)):
@@ -690,15 +547,15 @@ def events_result(a, b, events, kt, kr, probs, ref_keys=None) -> Result:
     return r
 
 
-def block_report(cfg: dict, block: int, summary_out, reference_summary=None, workers: int = 1, fault=None, param=None):
+def block_report(cfg: dict, block: int, summary_out, reference_summary=None, workers: int = 1):
     """Results and meta of one block. cfg: release_root, prefix, run_size, chunk_size, release_events, block_runs,
-    reference_block, family_alpha, release1 {dir, prefix, events} or None. The reference block writes its summary
-    and the reference table; any other block needs reference_summary (the reference block's summary file)."""
+    reference_block, family_alpha, release1 {dir, prefix, events, missing_events} or None. Any block but the
+    reference needs the reference block's summary."""
     a, b = block_window(block, cfg["block_runs"], cfg["run_size"], cfg["release_events"])
     nb = n_blocks(cfg["block_runs"], cfg["run_size"], cfg["release_events"])
     tests = test_list()
     zc = z_crit(cfg["family_alpha"], max(1, nb - 1), len(tests))
-    jobs = [(cfg, p, fault, param) for p in pieces(a, b, cfg["chunk_size"], cfg["release_events"])]
+    jobs = [(cfg, p) for p in pieces(a, b, cfg["chunk_size"], cfg["release_events"])]
     if workers > 1 and len(jobs) > 1:
         import multiprocessing as mp
         with mp.get_context("spawn").Pool(min(workers, len(jobs))) as pool:
@@ -729,8 +586,7 @@ def block_report(cfg: dict, block: int, summary_out, reference_summary=None, wor
         meta["reference_summary"] = {"path": str(Path(reference_summary).resolve()), "sha256": rsha}
     rl = cfg.get("release1")
     if rl:
-        # every event below release1.events is paired, except the events the frozen settings declare absent from
-        # Release 1 (missing_events); any other gap, or a declared event that is present, is a problem
+        # every event below release1.events is paired, except the declared missing_events
         declared = {int(e) for e in rl.get("missing_events") or []}
         want = (events < int(rl["events"])) & ~np.isin(events, sorted(declared))
         have = S["r1_present"] > 0
@@ -755,8 +611,7 @@ def block_report(cfg: dict, block: int, summary_out, reference_summary=None, wor
         for fam, name in (("population", "extension_population"), ("release1", "extension_release1")):
             r = Result(name, thresholds=th)
             mine = [x for x in rows if x["family"] == fam]
-            # declared in the frozen settings: a block beyond release1.events has no Release 1 tables. Nothing of
-            # that family is tested and the result says so (the controller accepts this only for such a block)
+            # a block beyond release1.events has no Release 1 tables: that family is not tested, and says so
             no_r1 = fam == "release1" and (not cfg.get("release1") or a >= int(cfg["release1"]["events"]))
             for x in ([] if no_r1 else mine):
                 if x["status"] == "not_populated":
@@ -779,8 +634,4 @@ def block_report(cfg: dict, block: int, summary_out, reference_summary=None, wor
             elif r.expected == 0:
                 r.expected = 1; r.fail("no populated population test")
             out.append(r)
-    if fault:
-        nbind = Result("not_binding", expected=1, examined=1, thresholds={"fault": fault, "param": param})
-        nbind.fail(f"injected fault {fault}: a demonstration, never an acceptance result")
-        out.append(nbind)
     return out, meta

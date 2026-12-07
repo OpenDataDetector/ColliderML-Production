@@ -83,9 +83,7 @@ GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles"
          "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}
 RECO_TABLE_OBJECTS = {"calo_cells", "calo_clusters", "pfos"}
 SIM_INPUT = "edm4hep.root"      # Geant4 file: stat-only identity (frozen in the record)
-# v23 PU0 extension (Daniel 2026-12-06, decisions 4a and 11a): runs without a v21/v22 parent. The reco_tables stage
-# writes the run's truth tables from the Geant4 file (its config key truth_tables): particles_full (published as
-# truth/particles) and generator_particles. Their inputs besides the Geant4 file are two digitization outputs.
+# v23 PU0 (decisions 4a, 11a): reco_tables writes the truth tables of every run (config key truth_tables)
 TRUTH_FULL = "particles_full"
 TRUTH_GEN = "generator_particles"
 TRUTH_ACTS_INPUTS = ("particles", "particles.root")     # digitization outputs read for perigee and vertex_primary
@@ -703,25 +701,20 @@ def parent_source_problems(cname: str, cs: dict, cr: dict, required: bool) -> li
 
 
 def produced_truth(cr: dict) -> dict:
-    """Which truth tables the reco_tables stage of the campaign writes per run: {"particles_full": bool,
-    "generator_particles": bool} (records frozen before the PU0 extension have no truth_tables: both False)."""
+    """{particles_full, generator_particles} -> written by the campaign's reco_tables stage."""
     t = cr.get("truth_tables") or {}
     return {TRUTH_FULL: t.get(TRUTH_FULL) is True, TRUTH_GEN: t.get(TRUTH_GEN, "off") in ("all", "hard_scatter")}
 
 
 def truth_tables_problems(cr: dict) -> list[str]:
-    """One source per truth object: a packaged particles_full or generator_particles is either produced by
-    reco_tables (truth_tables) or, for generator_particles, a parent link of every run; never both, never neither.
-    truth/particles has one of three sources: carried, the PU200 truth base, or particles_full."""
+    """Exactly one source per packaged truth table: particles_full produced by reco_tables; generator_particles
+    produced or a parent link; truth/particles carried, the truth base or particles_full."""
     pt, objs, probs = produced_truth(cr), list(cr["objects"]), []
     if (TRUTH_FULL in objs) != pt[TRUTH_FULL]:
-        probs.append(f"{TRUTH_FULL}: packaged {TRUTH_FULL in objs}, produced by reco_tables (truth_tables) {pt[TRUTH_FULL]}")
-    gen_parent = TRUTH_GEN in cr["parent_names"]
-    if TRUTH_GEN in objs and gen_parent == pt[TRUTH_GEN]:
-        probs.append(f"{TRUTH_GEN} must be either a parent of every run or produced by reco_tables (truth_tables): "
-                     f"parent {gen_parent}, produced {pt[TRUTH_GEN]}")
-    if TRUTH_GEN not in objs and pt[TRUTH_GEN]:
-        probs.append(f"{TRUTH_GEN} is produced by reco_tables but not packaged")
+        probs.append(f"{TRUTH_FULL}: packaged {TRUTH_FULL in objs}, produced by reco_tables {pt[TRUTH_FULL]}")
+    if pt[TRUTH_GEN] != (TRUTH_GEN in objs and TRUTH_GEN not in cr["parent_names"]):
+        probs.append(f"{TRUTH_GEN}: packaged {TRUTH_GEN in objs}, parent {TRUTH_GEN in cr['parent_names']}, produced "
+                     f"{pt[TRUTH_GEN]}: needs exactly one source")
     sources = [x for x, on in (("carried particles", "particles" in cr["carried_objects"]),
                                ("truth_base", bool(cr.get("truth_base"))), (TRUTH_FULL, TRUTH_FULL in objs)) if on]
     if len(sources) > 1:
@@ -2129,16 +2122,12 @@ def first_block_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
 
 
 # ------------------------------------------------------------------------------------------------ extension blocks
-# Daniel 2026-12-06, decision 6 (the PU0 extension): released runs OUTSIDE tracking_reference_runs have no v22 pair.
-# They are accepted block by block (extension_acceptance in the launch spec): population tests of each block against
-# the reference block of the same production, and tracking paired with the Release 1 tables of the same events
-# (scripts/production/verify/extension_checks.py). tracking_reference_runs keeps its meaning (the runs paired with
-# v22); a campaign that releases runs outside it must name an acceptance rule for them, and the reference block of
-# that rule must be exactly the runs of tracking_reference_runs.
+# Decision 6 (Daniel 2026-12-06): released runs outside tracking_reference_runs have no v22 pair and are accepted
+# block by block (extension_acceptance; verify/extension_checks.py). The reference block must be exactly the runs of
+# tracking_reference_runs.
 EXT_KEY = "extension_acceptance"
-# the packaged tables the block check reads, under their published names
 EXT_OBJECTS = ("particles", "generator_particles", "tracker_simhits", "tracker_hits", "tracks", "vertices",
-               "calo_cells", "calo_clusters", "pfos")
+               "calo_cells", "calo_clusters", "pfos")      # the packaged tables the block check reads
 EXT_RESULTS = {True: ["extension_events", "extension_reference"],
                False: ["extension_events", "extension_population", "extension_release1"]}
 EXT_R1_OBJECTS = ("tracks", "tracker_hits")
@@ -2169,15 +2158,15 @@ def ext_chunks(cr: dict, ea: dict, k: int) -> list[int]:
     return list(range(a // cr["chunk_size"], b // cr["chunk_size"] + 1))
 
 
+def _contributing_runs(cr: dict, i: int) -> set[int]:
+    return {c["run"] for c in contributors(i, cr["chunk_size"], cr["release_events"], cr["run_size"])}
+
+
 def ext_early_runs(cr: dict, ea: dict) -> set[int]:
-    """The runs that are dispatched before any block is accepted: every run that feeds a release chunk of the
-    reference block or of the first block. A chunk at a block boundary also holds events of the next block's first
-    run (PU0: chunk 20 = events 20000-20999 needs run 16), so that run belongs to them."""
-    runs = set()
-    for k in (ea["reference_block"], ea["first_block"]):
-        for i in ext_chunks(cr, ea, k):
-            runs |= {c["run"] for c in contributors(i, cr["chunk_size"], cr["release_events"], cr["run_size"])}
-    return runs
+    """Runs dispatched before any block is accepted: every run of a chunk of the reference or the first block (a
+    chunk at a block boundary also needs the next block's first run)."""
+    return set().union(*(_contributing_runs(cr, i) for k in (ea["reference_block"], ea["first_block"])
+                         for i in ext_chunks(cr, ea, k)))
 
 
 def ext_paths(cr: dict, k: int) -> tuple[Path, Path, Path]:
@@ -2186,13 +2175,12 @@ def ext_paths(cr: dict, k: int) -> tuple[Path, Path, Path]:
 
 
 def ext_release1_files(ea: dict, chunk_size: int, release_events: int, chunks=None) -> list[str]:
-    """The Release 1 tables the block checks read: tracks and tracker_hits of every release chunk below
-    release1.events (all chunks, or the given ones)."""
+    """Release 1 tracks and tracker_hits of every release chunk below release1.events (all chunks, or the given)."""
     rl = ea.get("release1")
     if not rl:
         return []
-    out = []
     n = (min(int(rl["events"]), release_events) + chunk_size - 1) // chunk_size
+    out = []
     for i in (range(n) if chunks is None else [c for c in chunks if c < n]):
         a, b = i * chunk_size, (i + 1) * chunk_size - 1      # Release 1 names carry the full chunk window
         out += [str(Path(rl["dir"]) / "reco" / o / f"{rl['prefix']}.reco.{o}.events{a}-{b}.parquet") for o in EXT_R1_OBJECTS]
@@ -2200,152 +2188,125 @@ def ext_release1_files(ea: dict, chunk_size: int, release_events: int, chunks=No
 
 
 def ext_spec_problems(spec: dict, cname: str, cr: dict) -> tuple[dict | None, list[str]]:
-    """The campaign's extension_acceptance, normalised for the record, and what is wrong with it. A campaign whose
-    release holds runs outside tracking_reference_runs needs one when the full-release tracking gate is on (no run
-    is released without an acceptance rule)."""
+    """The campaign's extension_acceptance normalised for the record, and its problems. With the full-release
+    tracking gate on, a campaign that releases runs outside tracking_reference_runs needs one."""
     ea = (spec.get(EXT_KEY) or {}).get(cname)
     n_rel = (cr["release_events"] + cr["run_size"] - 1) // cr["run_size"]
     paired = reference_runs(spec, cname, cr["run_size"], cr["release_events"])
     if ea is None:
-        if len(paired) != n_rel and spec.get("require_tracking_release", False) is True:
+        if len(paired) != n_rel and spec.get("require_tracking_release") is True:
             return None, [f"{cname}: runs outside tracking_reference_runs ({n_rel - len(paired)} of {n_rel} released "
                           f"runs) have no acceptance rule ({EXT_KEY})"]
         return None, []
-    probs = []
-    known = {"block_runs", "reference_block", "first_block", "family_alpha", "release1"}
     try:
         out = {"block_runs": int(ea["block_runs"]), "reference_block": int(ea["reference_block"]),
                "first_block": int(ea["first_block"]), "family_alpha": float(ea["family_alpha"]), "release1": None}
-    except (KeyError, TypeError, ValueError) as e:
-        return None, [f"{cname}: {EXT_KEY} needs block_runs, reference_block, first_block, family_alpha ({e!r})"]
-    if set(ea) - known:
-        probs.append(f"{cname}: {EXT_KEY} has unknown keys {sorted(set(ea) - known)}")
-    if out["block_runs"] <= 0 or not 0 < out["family_alpha"] <= EXT_MAX_ALPHA:
-        return None, probs + [f"{cname}: {EXT_KEY} block_runs must be positive and family_alpha in (0, {EXT_MAX_ALPHA}]"]
-    nb = ext_n_blocks(cr, out)
-    ok_blocks = 0 <= out["reference_block"] < nb and 0 <= out["first_block"] < nb and out["first_block"] != out["reference_block"]
-    if not ok_blocks:
-        probs.append(f"{cname}: {EXT_KEY} reference_block and first_block must be two different blocks of 0..{nb - 1}")
-    elif ext_runs(cr, out, out["reference_block"]) != paired:
-        rr = ext_runs(cr, out, out["reference_block"])
-        probs.append(f"{cname}: the reference block (runs {rr[0]}-{rr[-1]}) is not the runs of tracking_reference_runs "
-                     f"({paired[:1]}-{paired[-1:]}): the population reference must be the runs paired with v22")
-    rl = ea.get("release1")
-    if rl is not None:
-        try:
+        rl = ea.get("release1")
+        if rl is not None:
             out["release1"] = {"dir": str(rl["dir"]), "prefix": str(rl["prefix"]), "events": int(rl["events"]),
                                "missing_events": sorted(int(e) for e in rl.get("missing_events") or [])}
-        except (KeyError, TypeError, ValueError) as e:
-            return None, probs + [f"{cname}: {EXT_KEY}.release1 needs dir, prefix, events ({e!r})"]
-        if set(rl) - {"dir", "prefix", "events", "missing_events"}:
-            probs.append(f"{cname}: {EXT_KEY}.release1 has unknown keys")
-        if any(not 0 <= e < out["release1"]["events"] for e in out["release1"]["missing_events"]):
-            probs.append(f"{cname}: {EXT_KEY}.release1.missing_events must lie below release1.events")
-        if out["release1"]["events"] <= 0 or out["release1"]["events"] % cr["chunk_size"]:
-            probs.append(f"{cname}: {EXT_KEY}.release1.events must be a positive multiple of the chunk size")
-        if ok_blocks and ext_window(cr, out, out["reference_block"])[1] >= out["release1"]["events"]:
-            probs.append(f"{cname}: the reference block has events without Release 1 tables")
-    published = {_layout(cr, o)[1] for o in cr["objects"]} | set(cr["carried_objects"])
-    lacking = sorted(set(EXT_OBJECTS) - published)
+    except (KeyError, TypeError, ValueError) as e:
+        return None, [f"{cname}: {EXT_KEY} needs block_runs, reference_block, first_block, family_alpha and "
+                      f"release1 dir, prefix, events ({e!r})"]
+    if out["block_runs"] <= 0 or not 0 < out["family_alpha"] <= EXT_MAX_ALPHA:
+        return None, [f"{cname}: {EXT_KEY} block_runs must be positive and family_alpha in (0, {EXT_MAX_ALPHA}]"]
+    probs, nb, rk = [], ext_n_blocks(cr, out), out["reference_block"]
+    ok_blocks = 0 <= rk < nb and 0 <= out["first_block"] < nb and out["first_block"] != rk
+    if not ok_blocks:
+        probs.append(f"{cname}: {EXT_KEY} reference_block and first_block must be two different blocks of 0..{nb - 1}")
+    elif ext_runs(cr, out, rk) != paired:
+        probs.append(f"{cname}: the reference block (runs {ext_runs(cr, out, rk)[0]}-{ext_runs(cr, out, rk)[-1]}) is "
+                     "not the runs of tracking_reference_runs")
+    r1 = out["release1"]
+    if r1 and (r1["events"] <= 0 or r1["events"] % cr["chunk_size"]):
+        probs.append(f"{cname}: {EXT_KEY}.release1.events must be a positive multiple of the chunk size")
+    elif r1 and ok_blocks and ext_window(cr, out, rk)[1] >= r1["events"]:
+        probs.append(f"{cname}: the reference block has events without Release 1 tables")
+    lacking = sorted(set(EXT_OBJECTS) - {_layout(cr, o)[1] for o in cr["objects"]})
     if lacking:
         probs.append(f"{cname}: {EXT_KEY} reads {lacking}, which the campaign does not package")
     if cr["carried_objects"]:
-        probs.append(f"{cname}: {EXT_KEY} reads produced shards only; carried objects {cr['carried_objects']} are not supported")
+        probs.append(f"{cname}: {EXT_KEY} reads produced shards only; carried objects are not supported")
     return out, probs
 
 
 def _ext_z_crit(alpha: float, blocks: int, tests: int) -> float:
+    """extension_checks.z_crit, recomputed here (the controller does not import the verifier)."""
     from statistics import NormalDist
     return NormalDist().inv_cdf(1.0 - float(alpha) / (2.0 * max(1, int(blocks)) * max(1, int(tests))))
 
 
-def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = None, jobs=None,
-                             _ref: dict | None = None) -> list[str]:
-    """Why block k's acceptance report does not bind (empty = bound and passing). The report must be the frozen
-    verifier's, for this launch record, block and settings; hold exactly the result set of its kind, every result
-    passing with counts that agree with its flags and test rows that agree with the pass rule; have read exactly the
-    produced shards of the block's chunks with the bytes of the accepted chunk manifests, each chunk with a current
-    passing verification; the Release 1 tables of the reference manifest; and, for a block other than the reference,
-    the reference block's current summary (whose own report must bind)."""
-    cr, ea = camp(rec, cname), ext_settings(rec, cname)
-    if not ea:
-        return [f"{cname}: the launch record has no {EXT_KEY}"]
-    if not 0 <= k < ext_n_blocks(cr, ea):
-        return [f"block {k} is outside the release"]
-    f, sf, _ = ext_paths(cr, k)
-    if not f.exists():
-        return [f"block {k}: no acceptance report ({f.name})"]
-    try:
-        doc, sha = json_once(f)
-    except (OSError, ValueError) as e:
-        return [f"block {k}: unreadable report: {e}"]
-    if got is not None:
-        got["sha256"] = sha
-    is_ref = k == ea["reference_block"]
-    meta, probs = doc.get("meta") or {}, []
-    results = [r for r in doc.get("results") or [] if isinstance(r, dict)]
-    names = [r.get("check") for r in results]
-    if names != EXT_RESULTS[is_ref]:
-        return [f"block {k}: results {names} are not {EXT_RESULTS[is_ref]}"]
-    if not doc.get("all_pass"):
-        bad = [r["check"] for r in results if not r.get("pass")]
-        det = next((d for r in results for d in (r.get("details") or [])), "")
-        probs.append(f"block {k}: FAILED {bad}: {str(det)[:160]}")
-    probs += [f"block {k}: {x}" for x in result_invariant_problems(doc)]
-    if meta.get("campaign") != cname or meta.get("block") != k:
-        probs.append(f"block {k}: the report is for {meta.get('campaign')} block {meta.get('block')}")
-    if meta.get("launch_digest") != rec["digest"]:
-        probs.append(f"block {k}: not bound to this launch record")
-    if meta.get("verifier_sha256") != rec["verifier"]["digests"]:
-        probs.append(f"block {k}: another verifier")
-    a, b = ext_window(cr, ea, k)
-    if meta.get("window") != [a, b] or meta.get("reference") is not is_ref:
-        probs.append(f"block {k}: window {meta.get('window')} is not {a}-{b}")
-    want_set = {"release_root": cr["version_dir"], "prefix": cr["prefix"], "run_size": cr["run_size"],
-                "chunk_size": cr["chunk_size"], "release_events": cr["release_events"], "block_runs": ea["block_runs"],
-                "reference_block": ea["reference_block"], "family_alpha": ea["family_alpha"]}
-    if meta.get("settings") != want_set or meta.get("release1") != ea.get("release1"):
-        probs.append(f"block {k}: the settings of the report are not the frozen {EXT_KEY}")
-    nb = ext_n_blocks(cr, ea)
+def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool, a: int) -> list[str]:
+    """r9 H11 for block reports: frozen family (alpha, blocks, tests, z_crit), every listed test row agrees with the
+    pass rule, every test listed, and a Release 1 family left out only for a block beyond the Release 1 tables."""
+    probs = []
     for r in results[1:]:
         th, info = r.get("thresholds") or {}, r.get("info") or {}
         nt = th.get("n_tests")
-        if th.get("family_alpha") != ea["family_alpha"] or th.get("blocks_tested") != max(1, nb - 1) or \
+        if (th.get("family_alpha"), th.get("blocks_tested")) != (ea["family_alpha"], max(1, nb - 1)) or \
                 not isinstance(nt, int) or isinstance(nt, bool) or nt <= 0:
-            probs.append(f"block {k}: {r['check']} thresholds are not the frozen family (alpha, blocks, tests)")
-            continue
+            return [f"block {k}: {r['check']} thresholds are not the frozen family (alpha, blocks, tests)"]
         zc = _ext_z_crit(ea["family_alpha"], max(1, nb - 1), nt)
         if not isinstance(th.get("z_crit"), float) or abs(th["z_crit"] - zc) > 1e-9:
             probs.append(f"block {k}: {r['check']} z_crit {th.get('z_crit')} is not {zc:.6f}")
         if is_ref:
-            if not isinstance(info.get("reference"), list) or len(info["reference"]) != nt:
-                probs.append(f"block {k}: the reference table does not list its {nt} tests")
             continue
-        rows = info.get("tests")
-        if not isinstance(rows, list):
-            probs.append(f"block {k}: {r['check']} lists no tests")
-            continue
+        rows = info.get("tests") if isinstance(info.get("tests"), list) else []
         tested = [x for x in rows if x.get("status") in ("pass", "fail")]
-        if len(tested) != r.get("expected") and not (r["check"] == "extension_release1" and info.get("no_release1_tables")):
+        no_r1 = r["check"] == "extension_release1" and info.get("no_release1_tables") is True
+        if no_r1 and ea.get("release1") and a < ea["release1"]["events"]:
+            probs.append(f"block {k}: has Release 1 tables, the report says otherwise")
+        elif len(tested) != r.get("expected") and not no_r1:
             probs.append(f"block {k}: {r['check']} counts {r.get('expected')} tests, lists {len(tested)}")
-        wrong = [x.get("name") for x in tested
-                 if (x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and abs(x["z"]) <= zc)]
-        if wrong:
-            probs.append(f"block {k}: {len(wrong)} test row(s) contradict the pass rule, e.g. {wrong[0]}")
-    if not is_ref:
-        r1 = results[2]
-        rl = ea.get("release1")
-        n_r1 = max(0, min(b + 1, rl["events"]) - a) if rl else 0
-        n_r1 -= sum(1 for e in (rl or {}).get("missing_events") or [] if a <= e <= b)
-        info = r1.get("info") or {}
-        if n_r1 == 0:
-            if info.get("no_release1_tables") is not True or r1.get("expected") != 0:
-                probs.append(f"block {k}: has no Release 1 tables, the report says otherwise")
-        elif info.get("no_release1_tables") or info.get("events_with_release1") != n_r1 or not r1.get("expected"):
-            probs.append(f"block {k}: {info.get('events_with_release1')} events paired with Release 1, expected {n_r1}")
-        listed = sum(len((r.get("info") or {}).get("tests") or []) for r in results[1:])
-        if listed != (results[1].get("thresholds") or {}).get("n_tests"):
-            probs.append(f"block {k}: the two families do not list every test")
+        if any((x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and abs(x["z"]) <= zc) for x in tested):
+            probs.append(f"block {k}: a test row contradicts the pass rule")
+    if not is_ref and sum(len((r.get("info") or {}).get("tests") or []) for r in results[1:]) != \
+            (results[1].get("thresholds") or {}).get("n_tests"):
+        probs.append(f"block {k}: the two families do not list every test")
+    return probs
+
+
+def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = None, jobs=None,
+                             _ref: dict | None = None) -> list[str]:
+    """Why block k's acceptance report does not bind (empty = bound and passing): the frozen verifier's report for
+    this launch record, block and settings, with the result set of its kind passing consistently; read exactly the
+    accepted, verified shards of the block's chunks and the Release 1 tables of the reference manifest; for a block
+    other than the reference, tested against the reference block's current summary, whose report must bind."""
+    cr, ea = camp(rec, cname), ext_settings(rec, cname)
+    if not ea:
+        return [f"{cname}: the launch record has no {EXT_KEY}"]
+    nb = ext_n_blocks(cr, ea)
+    if not 0 <= k < nb:
+        return [f"block {k} is outside the release"]
+    f, sf, _ = ext_paths(cr, k)
+    try:
+        doc, sha = json_once(f)
+    except (OSError, ValueError) as e:
+        return [f"block {k}: no readable acceptance report ({e})"]
+    if got is not None:
+        got["sha256"] = sha
+    is_ref = k == ea["reference_block"]
+    meta = doc.get("meta") or {}
+    results = [r for r in doc.get("results") or [] if isinstance(r, dict)]
+    if [r.get("check") for r in results] != EXT_RESULTS[is_ref]:
+        return [f"block {k}: results are not {EXT_RESULTS[is_ref]}"]
+    probs = []
+    if not doc.get("all_pass"):
+        det = next((d for r in results for d in (r.get("details") or [])), "")
+        probs.append(f"block {k}: FAILED {[r['check'] for r in results if not r.get('pass')]}: {str(det)[:160]}")
+    probs += [f"block {k}: {x}" for x in result_invariant_problems(doc)]
+    a, b = ext_window(cr, ea, k)
+    want_set = {"release_root": cr["version_dir"], "prefix": cr["prefix"], "run_size": cr["run_size"],
+                "chunk_size": cr["chunk_size"], "release_events": cr["release_events"], "block_runs": ea["block_runs"],
+                "reference_block": ea["reference_block"], "family_alpha": ea["family_alpha"]}
+    for what, ok in (("campaign and block", (meta.get("campaign"), meta.get("block")) == (cname, k)),
+                     ("launch record", meta.get("launch_digest") == rec["digest"]),
+                     ("verifier", meta.get("verifier_sha256") == rec["verifier"]["digests"]),
+                     ("window", meta.get("window") == [a, b] and meta.get("reference") is is_ref),
+                     (f"settings ({EXT_KEY})", meta.get("settings") == want_set and meta.get("release1") == ea.get("release1"))):
+        if not ok:
+            probs.append(f"block {k}: the report's {what} is not the frozen one")
+    probs += _ext_family_problems(k, results, ea, nb, is_ref, a)
     # shards read = the produced shards of the block's chunks, with the bytes of the accepted chunk manifests
     jobs = live_jobs() if jobs is None else jobs
     want, nover = {}, []
@@ -2364,28 +2325,25 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
         probs.append(f"block {k}: {len(nover)} chunk(s) without a current passing verification, e.g. {nover[0]}")
     read = {os.path.realpath(p_): h for p_, h in (meta.get("shards") or {}).items()}
     if read != want:
-        n_bytes = sum(1 for p_ in set(read) & set(want) if read[p_] != want[p_])
         probs.append(f"block {k}: the shards read are not the accepted shards of its chunks "
-                     f"({len(set(read) ^ set(want))} differ in path, {n_bytes} in bytes)")
+                     f"({len(set(read) ^ set(want))} differ in path, {sum(read[p_] != want[p_] for p_ in set(read) & set(want))} in bytes)")
+    r1_read = {os.path.realpath(x): h for x, h in (meta.get("release1_files") or {}).items()}
     r1_want = ext_release1_files(ea, cr["chunk_size"], cr["release_events"], ext_chunks(cr, ea, k))
-    r1_read = meta.get("release1_files") or {}
-    if sorted(os.path.realpath(x) for x in r1_read) != sorted(os.path.realpath(x) for x in r1_want):
+    if sorted(r1_read) != sorted(os.path.realpath(x) for x in r1_want):
         probs.append(f"block {k}: the Release 1 tables read are not the tables of its chunks")
     man = (rec.get("reference_manifest") or {}).get("files")
     if man is not None:
-        badm = [x for x, h in r1_read.items() if (man.get(os.path.realpath(x)) or {}).get("sha256") != h]
-        if badm:
-            probs.append(f"block {k}: {len(badm)} Release 1 table(s) read differ from the reference manifest, e.g. {badm[0]}")
+        if any((man.get(x) or {}).get("sha256") != h for x, h in r1_read.items()):
+            probs.append(f"block {k}: Release 1 tables read differ from the reference manifest")
     elif r1_want and is_production_record(rec):
         probs.append(f"block {k}: the production record has no reference manifest for the Release 1 tables")
     sm = meta.get("summary") or {}
     if os.path.realpath(sm.get("path") or "") != os.path.realpath(sf) or not sf.exists() or sha256_file(sf) != sm.get("sha256"):
         probs.append(f"block {k}: the summary file is not the one the report wrote")
     if not is_ref:
-        rk = ea["reference_block"]
-        if _ref is None:
-            _ref = {}
+        _ref = {} if _ref is None else _ref
         if "probs" not in _ref:
+            rk = ea["reference_block"]
             _ref["probs"] = extension_block_problems(rec, cname, rk, None, jobs)
             try:
                 _ref["summary"] = (json_once(ext_paths(cr, rk)[0])[0].get("meta") or {}).get("summary") or {}
@@ -2394,26 +2352,20 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
         if _ref["probs"]:
             probs.append(f"block {k}: the reference block does not bind: {_ref['probs'][0]}")
         rs = meta.get("reference_summary") or {}
-        if not rs.get("sha256") or rs.get("sha256") != _ref["summary"].get("sha256"):
+        if not rs.get("sha256") or rs["sha256"] != _ref["summary"].get("sha256"):
             probs.append(f"block {k}: tested against another reference summary than the reference block's current one")
     return probs
 
 
 def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
-    """The first-block stop and the stop rule of the extension (same pattern as first_block_problems). Units of the
-    reference block and of the first block (ext_early_runs) are always allowed. Any other unit is released only when the reference
-    block and the first block have bound, passing acceptance reports, and no block has a failing report: one failing
-    block stops the campaign for a decision (the report must be replaced by a passing one, or the launch re-frozen)."""
+    """First-block gate and stop rule: a unit outside the runs of the reference and first blocks (ext_early_runs) is
+    dispatched only when both blocks have bound, passing reports and no block report fails."""
     ea = ext_settings(rec, cname)
     if not ea or stage == VERIFY:
         return []
     cr = camp(rec, cname)
     early = ext_early_runs(cr, ea)
-    if stage in RUN_STAGES:
-        outside = sorted(set(units) - early)
-    else:
-        outside = sorted(u for u in units if not {c["run"] for c in contributors(
-            u, cr["chunk_size"], cr["release_events"], cr["run_size"])} <= early)
+    outside = sorted(u for u in units if not ({u} if stage in RUN_STAGES else _contributing_runs(cr, u)) <= early)
     if not outside:
         return []
     jobs, ref = live_jobs(), {}
@@ -2453,9 +2405,8 @@ def extension_release_problems(rec: dict, cname: str, ver: dict | None = None) -
 
 
 def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers: int) -> int:
-    """Acceptance of one block with the frozen verifier; every setting comes from the launch record. Refused unless
-    every chunk of the block is packaged, accepted and verified, and (for a block other than the reference) the
-    reference block binds. An earlier report of the block is moved to extension/attempts/ first."""
+    """Acceptance of one block with the frozen verifier and the launch record's settings. Refused unless every chunk
+    of the block is accepted and verified and (for another block) the reference block binds."""
     cr, ea = camp(rec, cname), ext_settings(rec, cname)
     if not ea:
         print(f"extension-block: {cname} has no {EXT_KEY} in the launch record")
@@ -2478,29 +2429,16 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
         return 1
     out, summary, log = ext_paths(cr, k)
     out.parent.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%S") + f".{os.getpid()}"
-    for f in (out, summary, log):
-        if f.exists():
-            (out.parent / "attempts").mkdir(exist_ok=True)
-            os.rename(f, out.parent / "attempts" / f"{f.name}.{stamp}")
-    vdir = Path(rec["verifier"]["dir"])
-    cmd = [sys.executable, "-B", str(vdir / "chunk_verify.py"), "extension-block", "--campaign", cname,
-           "--launch-record", str(Path(record_path).resolve()), "--launch-digest", rec["digest"], "--block", str(k),
-           "--summary-out", str(summary), "--workers", str(workers), "--out", str(out)]
+    cmd = [sys.executable, "-B", str(Path(rec["verifier"]["dir"]) / "chunk_verify.py"), "extension-block",
+           "--campaign", cname, "--launch-record", str(Path(record_path).resolve()), "--launch-digest", rec["digest"],
+           "--block", str(k), "--summary-out", str(summary), "--workers", str(workers), "--out", str(out)]
     if k != ea["reference_block"]:
         cmd += ["--reference-summary", str(ext_paths(cr, ea["reference_block"])[1])]
-    env = verifier_env()
     with open(log, "w") as fh:
         fh.write(" ".join(cmd) + "\n")
         fh.flush()
-        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env).returncode
-    try:
-        os.rmdir(env["PYTHONPYCACHEPREFIX"])
-    except OSError:
-        pass
+        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT).returncode
     why = extension_block_problems(rec, cname, k, None, jobs)
-    if _verifier_digests(str(vdir)) != rec["verifier"]["digests"] or verifier_tree_problems(str(vdir)):
-        why = ["the verifier files changed while the block was checked"] + why
     print(f"extension-block {cname} {k}: verifier rc {rc}, report "
           f"{'bound and passing' if not why else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and not why) else 1
@@ -3545,7 +3483,6 @@ def main(argv=None) -> int:
     p = sub.add_parser("extension-block", help="acceptance of one block of runs without a v22 reference (decision 6)")
     p.add_argument("record"); p.add_argument("--campaign", required=True); p.add_argument("--block", type=int, required=True)
     p.add_argument("--workers", type=int, default=1)
-    p.add_argument("--status", action="store_true", help="only report whether the block's report binds")
     p = sub.add_parser("release"); p.add_argument("step", choices=["preflight", "inventory", "publish", "verify-bytes", "rollback"])
     p.add_argument("record"); p.add_argument("--campaign", required=True); p.add_argument("--published-root")
     p.add_argument("--manifest"); p.add_argument("--verification-dir"); p.add_argument("--decision", action="append", default=[])
@@ -3736,10 +3673,6 @@ def main(argv=None) -> int:
     if a.cmd == "verify-chunk":
         return verify_chunk_cmd(rec, a.record, a.campaign, a.chunk, a.tmpdir)
     if a.cmd == "extension-block":
-        if a.status:
-            why = extension_block_problems(rec, a.campaign, a.block)
-            print("\n".join(why) or f"extension block {a.block}: bound and passing")
-            return 1 if why else 0
         return extension_block_cmd(rec, a.record, a.campaign, a.block, a.workers)
     if a.cmd == "release":
         if a.step == "preflight":

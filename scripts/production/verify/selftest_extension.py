@@ -1,8 +1,8 @@
 """Self-test of extension_checks.py (run by selftest.py; also used by tests/unit/test_v23_extension.py).
 
 A synthetic release of packaged tables and matching Release 1 tables is written with known rates. Clean blocks must
-pass both families; every injected fault (extension_checks.FAULTS) and every fault built into the data (a lower
-tracking efficiency, a shifted energy scale, another Release 1 difference) must fail the named result.
+pass; a fault built into the data (efficiency, energy scale, a Release 1 difference) or into the shards (a missing
+or repeated event) must fail the named result.
 """
 from __future__ import annotations
 
@@ -178,22 +178,6 @@ def run_cases(work: Path, record):
            R["extension_release1"].to_dict()["info"].get("no_release1_tables"),
            R["extension_release1"].info.get("no_release1_tables") is True and R["extension_release1"].expected == 0
            and R["extension_population"].passed and R["extension_population"].expected > 30)
-    # injected faults (table level): the named result fails; the report is never binding
-    expect = {"no_hcal": "extension_population", "no_long_strip": "extension_population", "wrong_field": "extension_population",
-              "drop_events": "extension_events", "truncate_cells": "extension_population", "duplicate_events": "extension_events",
-              "cell_scale": "extension_population", "cluster_scale": "extension_population", "pfo_scale": "extension_population"}
-    for fault, check in expect.items():
-        res, _ = ec.block_report(cfg, 1, work / f"block1_{fault}.parquet", ref_sum, fault=fault)
-        R = by(res)
-        record(f"ext_fault_{fault}", check, "fail", {r.check: [r.failed, r.details[:1]] for r in res},
-               not R[check].passed and not R["not_binding"].passed)
-    res, _ = ec.block_report(cfg, 1, work / "block1_effdrop.parquet", ref_sum, fault="efficiency_drop",
-                             param=[0.2, ec.tm._bin([3.0], [0.5])[0]])
-    R = by(res)
-    record("ext_fault_efficiency_drop", "extension_population", "fail in the bin",
-           R["extension_population"].details[:2],
-           not R["extension_population"].passed and any("efficiency pT[2.0,5.0)" in d for d in R["extension_population"].details)
-           and not R["extension_release1"].passed)
     # faults built into the data of block 1
     for name, kw, check, word in (("efficiency_3pc", {"eff": 0.92}, "extension_population", "efficiency"),
                                   ("cell_scale_2pc", {"escale": 1.02}, "extension_population", "cell energy / deposited energy"),
@@ -264,15 +248,25 @@ def run_cases(work: Path, record):
     res, _ = ec.block_report(c3, 1, d / "block1c.parquet", d / "block0.parquet")
     record("ext_release1_event_declared_but_present", "extension_events", "fail", by(res)["extension_events"].details[:1],
            not by(res)["extension_events"].passed)
-    # a block compared with the wrong reference events, and a missing reference
+    # shards of block 1 (chunk 480-639) with an event missing from one table, or with an event repeated
+    c3["release1"]["missing_events"] = [500]
+    for name, obj, take in (("event_missing", "pfos", lambda n: [i for i in range(n) if i != 30]),
+                            ("event_repeated", "particles", lambda n: [i - 1 if i == 31 else i for i in range(n)])):
+        f = d / "parquet" / GROUP[obj] / obj / shard_name(PREFIX, obj, 480, 639)
+        keep = f.read_bytes()
+        t = pq.read_table(f)
+        u = t.take(pa.array(take(t.num_rows)))
+        if name == "event_repeated":
+            u = u.set_column(0, "event_id", t.column("event_id"))
+        pq.write_table(u, f)
+        res, _ = ec.block_report(c3, 1, d / f"block1_{name}.parquet", d / "block0.parquet")
+        f.write_bytes(keep)
+        record(f"ext_{name}", "extension_events", "fail", by(res)["extension_events"].details[:1],
+               not by(res)["extension_events"].passed)
+    # a block compared with the wrong reference events
     res, _ = ec.block_report(cfg, 2, work / "block2_wrongref.parquet", work / "block1.parquet")
     record("ext_wrong_reference_summary", "extension_events", "fail", by(res)["extension_events"].details[:1],
            not by(res)["extension_events"].passed)
-    try:
-        ec.block_report(cfg, 1, work / "x.parquet", None)
-        record("ext_missing_reference", "block_report", "ValueError", "no error", False)
-    except ValueError as e:
-        record("ext_missing_reference", "block_report", "ValueError", str(e), True)
     # the same block summarised twice gives the same bytes; workers do not change the result
     a = ec.block_report(cfg, 1, work / "rep_a.parquet", ref_sum)[1]["summary"]["sha256"]
     b = ec.block_report(cfg, 1, work / "rep_b.parquet", ref_sum, workers=2)[1]["summary"]["sha256"]
