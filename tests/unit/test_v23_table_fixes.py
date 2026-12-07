@@ -66,6 +66,10 @@ def _simhits(pids, times):
 def test_hit_index_equal_times_keep_row_order_and_no_particle_stays_unset():
     out = tt.fill_hit_index(_simhits([[3, None, 3, 3]], [[1.0, 0.0, 1.0, 0.5]]))
     assert out.column("hit_index").to_pylist() == [[1, 65535, 2, 0]]
+    # the writer's no-particle id stays unset; two native times equal once published (float32 ns) keep row order
+    t = [941.3485717773438, 941.3485107421875]
+    assert tt.fill_hit_index(_simhits([[2**64 - 1, 3, 3]], [[0.0] + t]), 299.792458).column("hit_index").to_pylist() \
+        == [[65535, 0, 1]]
 
 
 def test_hit_index_matches_bruteforce_random():

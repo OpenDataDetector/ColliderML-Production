@@ -780,7 +780,7 @@ def package_chunk(
                     table = compute_shared_hits(table)
                 if fill_hit_index and obj == "tracker_simhits":
                     # after the id remap: the simhits of one released particle_id are numbered together
-                    table = tt.fill_hit_index(table)
+                    table = tt.fill_hit_index(table, _MM_PER_NS)
                 table = _slice_and_offset(table, local_start, local_stop, abs_run * run_size)
                 if table.num_rows == 0:
                     continue

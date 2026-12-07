@@ -306,9 +306,6 @@ def _truth_base(cs: dict, require_protected: bool) -> tuple[dict | None, list[st
 # worker unit-check, verify-chunk, preflight and the finalizer) refuses a record for these roots that is not one.
 under_production_root = rp.under_production_root      # rp.PRODUCTION_ROOTS: the staging and publication root
 AUTH_PURPOSES = ("production", "dry_run")
-# spec keys that only a rehearsal may set (a subset of units, unprotected parents, no P5 gates, reused SHAs)
-REHEARSAL_ONLY = ("unit_ranges", "require_protected_parents", "require_tracking_bound", "require_tracking_release",
-                  "accepted_shas")
 
 
 def repo_path(p) -> Path:
@@ -334,7 +331,7 @@ def flag_problems(spec: dict) -> list[str]:
 
 
 def rehearsal_relaxations(spec: dict) -> list[str]:
-    """The rehearsal-only settings a spec uses (REHEARSAL_ONLY); a production freeze refuses every one."""
+    """The rehearsal-only settings a spec uses; a production freeze refuses every one."""
     out = []
     if spec.get("accepted_shas"):
         out.append("accepted_shas")
@@ -986,6 +983,8 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
             if stage == "reco_tables":
                 cr["truth_tables"] = dict(raw.get("truth_tables") or {})
             if stage == "package_parquet":
+                if raw.get("parquet_dir") or raw.get("runs_dir"):
+                    problems.append(f"{p}: parquet_dir / runs_dir overrides are refused (outputs stay in the version dir)")
                 cr["run_size"] = int(raw["run_size"])
                 cr["chunk_size"] = int(raw["chunk_size"])
                 cr["release_events"] = int(raw["release_events"])
@@ -1842,7 +1841,8 @@ def p5_evidence_problems(r0: dict, rule: str | None) -> list[str]:
     return probs[:5]
 
 
-def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produced_sha: dict) -> list[str]:
+def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produced_sha: dict,
+                                 geometry: dict | None = None) -> list[str]:
     """A chunk report is current and binding only if: all checks pass, among them every mandatory check and the
     verifier's own coverage check; it was written by the frozen verifier for this launch record, prefix, chunk and
     window; its objects and carried objects are exactly the frozen ones; its contracts directory is the frozen
@@ -1879,6 +1879,10 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
         probs.append("another verifier")
     if meta.get("launch_digest") != rec["digest"]:
         probs.append("not bound to this launch record")
+    if i == 0 and objs & {"tracker_hits", "tracker_simhits"}:     # geometry: chunk 0's manifest entry (D16)
+        ts = [r for r in doc.get("results") or [] if isinstance(r, dict) and r.get("check") == "tracker_surfaces"]
+        if not geometry or len(ts) != 1 or (ts[0].get("info") or {}).get("sha256") != geometry.get("sha256"):
+            probs.append("the geometry table verified is not the one chunk 0 recorded")
     if (cmd.get("chunk"), cmd.get("prefix"), meta.get("window")) != (i, cr["prefix"], w):
         probs.append(f"report is for {cmd.get('prefix')} chunk {cmd.get('chunk')} window {meta.get('window')}")
     if sorted(meta.get("objects") or []) != sorted(list(cr["objects"]) + list(cr["carried_objects"])):
@@ -1949,13 +1953,9 @@ def verification_current(rec: dict, cr: dict, i: int, jobs=None) -> tuple[bool, 
     if st["state"] != "accepted":
         return False, [f"chunk {i} packaging {st['state']}"]
     produced = {k: m["sha256"] for k, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items()}
-    probs = verification_report_problems(rec, cr, i, doc, produced)
+    probs = verification_report_problems(rec, cr, i, doc, produced, (st["rec"].get("container_record") or {}).get("geometry"))
     if not sf.exists() or (doc.get("meta") or {}).get("summary_sha256") != sha256_file(sf):
         probs.append("summary missing or changed since the report")
-    g = (st["rec"].get("container_record") or {}).get("geometry")
-    ts = [r for r in doc.get("results") or [] if isinstance(r, dict) and r.get("check") == "tracker_surfaces"]
-    if g and (len(ts) != 1 or (ts[0].get("info") or {}).get("sha256") != g["sha256"]):
-        probs.append("the geometry table verified is not the one chunk 0 wrote")
     return not probs, probs
 
 
@@ -2127,8 +2127,8 @@ def _ext_z_crit(alpha: float, blocks: int, tests: int) -> float:
 
 
 def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool, a: int, b: int) -> list[str]:
-    """r9 H11 for block reports: frozen family (alpha, blocks, tests, z_crit), every listed test row agrees with the
-    pass rule, every test listed, and a Release 1 family left out only for a block beyond the Release 1 tables."""
+    """Block report families: frozen family (alpha, blocks, tests, z_crit), every listed row agrees with the pass
+    rule and with the counts, and the Release 1 family is left out exactly for a block beyond the Release 1 tables."""
     probs = []
     for r in results[1:]:
         th, info = r.get("thresholds") or {}, r.get("info") or {}
@@ -2145,16 +2145,19 @@ def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool,
             continue
         rows = info.get("tests") if isinstance(info.get("tests"), list) else []
         tested = [x for x in rows if x.get("status") in ("pass", "fail")]
-        no_r1 = r["check"] == "extension_release1" and info.get("no_release1_tables") is True
-        if no_r1 and (ea.get("release1") and a < ea["release1"]["events"] or r.get("expected") != 0 or tested):
-            probs.append(f"block {k}: has Release 1 tables, or tests them, though the report says it has none")
-        elif r["check"] == "extension_release1" and ea.get("release1"):
-            rl = ea["release1"]
-            n_r1 = max(0, min(b + 1, rl["events"]) - a) - sum(a <= e <= b for e in rl.get("missing_events") or [])
-            if info.get("events_with_release1") != n_r1:
-                probs.append(f"block {k}: {info.get('events_with_release1')} events paired with Release 1, expected {n_r1}")
-        elif len(tested) != r.get("expected") and not no_r1:
+        if len(tested) != r.get("expected"):
             probs.append(f"block {k}: {r['check']} counts {r.get('expected')} tests, lists {len(tested)}")
+        if r["check"] == "extension_release1":
+            rl = ea.get("release1")
+            no_r1 = not rl or a >= rl["events"]           # from the frozen window, not from the report
+            skipped = [x for x in rows if x.get("status") == "no_release1_tables"]
+            if (info.get("no_release1_tables") is True) != no_r1 or (no_r1 and (tested or len(skipped) != len(rows))) \
+                    or (not no_r1 and (skipped or not tested)):
+                probs.append(f"block {k}: the Release 1 family {'is tested' if no_r1 else 'is not tested'} though the "
+                             f"block {'has no' if no_r1 else 'has'} Release 1 tables")
+            n_r1 = 0 if no_r1 else max(0, min(b + 1, rl["events"]) - a) - sum(a <= e <= b for e in rl.get("missing_events") or [])
+            if not no_r1 and info.get("events_with_release1") != n_r1:
+                probs.append(f"block {k}: {info.get('events_with_release1')} events paired with Release 1, expected {n_r1}")
         if any((x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and abs(x["z"]) <= zc) for x in tested):
             probs.append(f"block {k}: a test row contradicts the pass rule")
         if r.get("pass") is True and any(x["status"] == "fail" for x in tested):
@@ -2569,7 +2572,7 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
                     probs.append(f"{stage} {u}: {why}")
     probs += geometry_problems(rec, cr, jobs)
     chunks = units_of(cr, "package_parquet")
-    produced = {}
+    produced, geometry = {}, None
     for i in chunks:
         st = unit_state(rec, cr, "package_parquet", i, jobs)
         if st["state"] != "accepted":
@@ -2577,6 +2580,8 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
             continue
         for f, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():
             produced[f] = {"chunk": i, "size": m["size"], "sha256_manifest": m["sha256"]}
+        if i == 0:
+            geometry = (st["rec"].get("container_record") or {}).get("geometry")
         probs += [f"audit: {p_}" for p_ in audit_unit(rec, cr, "package_parquet", i, jobs, cache)]
     carried = {f: {"object": o, **m} for o, fs in cr["carried"].items() for f, m in fs.items()}
     present = [str(p_) for p_ in _tree_files(v / "parquet")]
@@ -2627,7 +2632,7 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
         except ValueError as e:
             probs.append(f"verification of chunk {i} unreadable: {e}"); continue
         mine = {f_: m["sha256_manifest"] for f_, m in produced.items() if m["chunk"] == i}
-        probs += [f"verification of chunk {i}: {x}" for x in verification_report_problems(rec, cr, i, doc, mine)]
+        probs += [f"verification of chunk {i}: {x}" for x in verification_report_problems(rec, cr, i, doc, mine, geometry)]
         for path, hsh in ((doc.get("meta") or {}).get("shards") or {}).items():
             if path in sha and sha[path] != hsh:
                 probs.append(f"verification of chunk {i}: {Path(path).name} has other bytes than released")
@@ -3121,6 +3126,14 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
             probs.append(f"verification evidence {f.name}: {e}"); continue
         if now != h:
             probs.append(f"verification evidence {f.name} changed since the inventory (sha256)")
+    # the summaries the reduction was computed from and the approved decision records, as at the inventory
+    red = (json.loads((vd / "release_reductions.json").read_bytes()).get("meta") or {}) if not probs else {}
+    for what, hashes in (("summary", red.get("summaries_sha256") or {}), ("decision record", man.get("decisions_sha256") or {})):
+        for p_, h in hashes.items():
+            if not Path(p_).is_file() or sha256_file(p_) != h:
+                probs.append(f"{what} {p_} missing or changed since the inventory")
+    if not man.get("decisions_sha256"):
+        probs.append("the manifest binds no decision record")
     if not probs and rec.get("require_tracking_bound", True):
         probs += [f"P5: {x}" for x in tracking_bound_problems(rec, cname, vd / "tracking_bound.json")]
     if not probs and rec.get("require_tracking_release", False):
@@ -3212,7 +3225,7 @@ def release_verify_bytes(rec, cname, published_root, remote_listing, jobs_n, no_
         extra = sorted(set(remote) - set(allowed))
         if extra:
             probs.append(f"portal lists {len(extra)} entr(y/ies) outside the manifest, e.g. {extra[0]}")
-    elif not no_portal:
+    elif not no_portal or rec.get("mode") == "production":       # --no-portal: local rehearsals only
         probs.append("no portal listing given (--remote-listing); pass --no-portal only for a local rehearsal")
     print("\n".join(probs[:100]) or f"verify-bytes: {len(man['files'])} files equal to the manifest")
     return 1 if probs else 0

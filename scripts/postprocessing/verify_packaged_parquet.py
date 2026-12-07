@@ -61,7 +61,8 @@ def main() -> int:
 
     runs_dir = Path(cfg["input_base_dir"]) / campaign / dataset / version / "runs"
     n_runs = len([p for p in runs_dir.iterdir() if p.is_dir() and p.name.isdigit()]) if runs_dir.exists() else 0
-    n_chunks = (n_runs * run_size + chunk_size - 1) // chunk_size if n_runs else 0
+    total_events = int(cfg.get("release_events") or n_runs * run_size)     # the release extent, else every run
+    n_chunks = (total_events + chunk_size - 1) // chunk_size
 
     chunks = parse_chunks(args.chunks, n_chunks)
     print(f"verifying {dot} under {base}")
@@ -69,8 +70,6 @@ def main() -> int:
 
     failures: list[str] = []
     covered: list[tuple[int, int]] = []
-
-    total_events = n_runs * run_size
 
     for chunk in chunks:
         lo = chunk * chunk_size
@@ -83,7 +82,7 @@ def main() -> int:
         sets: dict[str, set] = {}
         for obj in objects:
             group, name = OBJECT_LAYOUT[obj]
-            f = base / group / name / f"{dot}.{group}.{name}.events{lo}-{hi}.parquet"
+            f = base / group / name / f"{dot}.{group}.{name}.events{lo:07d}-{hi:07d}.parquet"   # the packager's names
             if not f.exists():
                 failures.append(f"chunk {chunk} {obj}: file missing ({f.name})")
                 continue

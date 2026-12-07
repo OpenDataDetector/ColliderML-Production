@@ -72,8 +72,14 @@ def test_v23_h11_publication_rechecks_the_evidence(mini, tmp_path):  # noqa: F81
     report(vd / "tracking_release.json")
     names = {"0": "chunk0.json", "1": "chunk1.json", "release_reductions": "release_reductions.json",
              "tracking_release": "tracking_release.json"}
-    man = {"verification_sha256": {k: rp.sha256_file(vd / f) for k, f in names.items()}}
+    dec = tmp_path / "decision.md"
+    dec.write_text("approved")
+    man = {"verification_sha256": {k: rp.sha256_file(vd / f) for k, f in names.items()},
+           "decisions_sha256": {str(dec): rp.sha256_file(dec)}}
     assert vc.verification_receipt_problems(rec, "full_pileup", man) == []
+    dec.write_text("edited after the inventory")
+    assert any("decision record" in x and "changed" in x for x in vc.verification_receipt_problems(rec, "full_pileup", man))
+    dec.write_text("approved")
     # the review's trigger: a genuine inventory, then the report is replaced by a FAIL
     report(vd / "tracking_release.json", doc__all_pass=False)
     assert any("tracking_release.json changed since the inventory" in x

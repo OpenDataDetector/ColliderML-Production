@@ -684,8 +684,8 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
             if obj == "tracker_simhits":
                 hi = _flat(t, "hit_index").astype(np.int64)
                 pid = t.column("particle_id").combine_chunks().flatten()
-                nopid = np.asarray(pid.is_null())
-                pidv = pid.fill_null(0).to_numpy(zero_copy_only=False)
+                pidv = pid.fill_null(np.iinfo(np.uint64).max).to_numpy(zero_copy_only=False)
+                nopid = pidv == np.iinfo(np.uint64).max         # null or the writer's no-particle id
                 ttv = t.column("true_time").combine_chunks().flatten().fill_null(float("nan")).to_numpy(zero_copy_only=False)
                 flag(nopid != (hi == HIT_INDEX_UNSET), "hit_index 65535 does not coincide with a missing particle_id")
                 o = np.lexsort((hi, pidv, row))
@@ -698,6 +698,8 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
                         flag(o[bad], text)
                     with np.errstate(invalid="ignore"):
                         flag(o[~first & ~(np.diff(ttv[o], prepend=0) >= 0)], "hit_index of a particle is not ordered in true_time")
+                        flag(o[~first & (np.diff(ttv[o], prepend=0) == 0) & (np.diff(o, prepend=0) < 0)],
+                             "simhits of a particle with equal true_time are not numbered in row order")
             for i in sorted(why):
                 r.fail(f"{obj} event {int(ev[i])}: {why[i]}")
     return r

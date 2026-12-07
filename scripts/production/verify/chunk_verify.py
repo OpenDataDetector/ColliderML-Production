@@ -1207,7 +1207,7 @@ def main(argv=None):
                       "launch_record": str(Path(a.launch_record).resolve()) if a.launch_record else None,
                       "truth_base": a.truth_base, "carried_frozen": frozen}
     elif a.cmd == "reduce":
-        paths = sorted(glob.glob(a.summaries))
+        paths = sorted(os.path.abspath(p) for p in glob.glob(a.summaries))   # the keys the controller expects
         raw = {p: Path(p).read_bytes() for p in paths}      # one read: the bytes reduced are the bytes hashed
         S = [json.loads(raw[p]) for p in paths]
         out = reduce(S, a.release_events, a.chunk_size, a.pileup_mu)

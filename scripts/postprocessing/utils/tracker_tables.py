@@ -16,9 +16,13 @@ TRACKER_VOLUME_DETECTOR_CODES: dict[int, int] = {16: 0, 17: 1, 18: 2, 23: 3, 24:
 HIT_INDEX_UNSET = 65535      # uint16 sentinel of the ACTS writer: no particle
 
 
-def fill_hit_index(table: pa.Table) -> pa.Table:
-    """tracker_simhits.hit_index: 0, 1, 2, ... for the simhits of one particle in one event, ordered by
-    true_time (equal times keep their row order). Simhits without a particle keep 65535."""
+NO_PARTICLE = np.iinfo(np.uint64).max      # the ACTS writer's particle_id of a simhit without a particle
+
+
+def fill_hit_index(table: pa.Table, time_divisor: float = 1.0) -> pa.Table:
+    """tracker_simhits.hit_index: 0, 1, 2, ... for the simhits of one particle in one event, ordered by the
+    published true_time (float32 true_time / time_divisor; equal times keep their row order). Simhits without a
+    particle (null or NO_PARTICLE) keep 65535."""
     hi = table.column("hit_index").combine_chunks()
     if hi.null_count or hi.offset:
         raise RuntimeError("hit_index: null event rows or a sliced column")
@@ -32,10 +36,11 @@ def fill_hit_index(table: pa.Table) -> pa.Table:
     out = np.full(len(pid), HIT_INDEX_UNSET, dtype=np.uint16)
     offsets = hi.offsets.to_numpy()
     ev = np.repeat(np.arange(len(offsets) - 1), np.diff(offsets))
-    rows = np.flatnonzero(~np.asarray(pid.is_null()))
-    pid_np = pid.fill_null(0).to_numpy(zero_copy_only=False)
+    pid_np = pid.fill_null(NO_PARTICLE).to_numpy(zero_copy_only=False)
+    rows = np.flatnonzero(pid_np != NO_PARTICLE)
+    tpub = t.to_numpy(zero_copy_only=False).astype(np.float32) / np.float32(time_divisor)   # as _convert_times
     # lexsort: the last key is the primary one; the row number keeps equal times in order
-    order = rows[np.lexsort((rows, t.to_numpy(zero_copy_only=False)[rows], pid_np[rows], ev[rows]))]
+    order = rows[np.lexsort((rows, tpub[rows], pid_np[rows], ev[rows]))]
     if len(order):
         new_group = np.ones(len(order), dtype=bool)
         new_group[1:] = (ev[order][1:] != ev[order][:-1]) | (pid_np[order][1:] != pid_np[order][:-1])

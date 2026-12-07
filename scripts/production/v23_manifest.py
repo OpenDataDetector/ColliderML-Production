@@ -115,6 +115,11 @@ def hash_files(paths, journal: str, workers: int = 32, shard: tuple[int, int] = 
     errors = []
     log(f"hash: {len(mine)} file(s) in shard {i}/{n}, {len(out)} already in the journal, {len(todo)} to read "
         f"({sum(os.path.getsize(p) for p in todo if os.path.exists(p)) / 1e12:.3f} TB) with {workers} worker(s)")
+    if os.path.getsize(jpath) if os.path.exists(jpath) else 0:
+        with open(jpath, "rb+") as jf:              # a torn last line (killed writer) is ended before appending
+            jf.seek(-1, 2)
+            if jf.read(1) != b"\n":
+                jf.write(b"\n")
     with open(jpath, "a") as jf, ThreadPoolExecutor(max(1, workers)) as ex:
         futs = [ex.submit(hash_one, p) for p in todo]
         for k, fut in enumerate(as_completed(futs), 1):
