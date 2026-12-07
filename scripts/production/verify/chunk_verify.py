@@ -1027,6 +1027,38 @@ def reference_manifest_problems(rec: dict, ref_version_dir, inputs: dict) -> lis
 
 
 # ------------------------------------------------------------------------------------------------ CLI
+def extension_faults():
+    import extension_checks
+    return extension_checks.FAULTS
+
+
+def extension_settings(rec: dict, campaign: str) -> dict:
+    """The block settings of a campaign, from the frozen launch record only (extension_acceptance and the campaign's
+    release definition). Raises SystemExit when the record has none."""
+    ea = (rec.get("extension_acceptance") or {}).get(campaign)
+    if not ea:
+        raise SystemExit(f"the launch record has no extension_acceptance for {campaign}")
+    cr = rec["campaigns"][campaign]
+    return {"release_root": cr["version_dir"], "prefix": cr["prefix"], "run_size": cr["run_size"],
+            "chunk_size": cr["chunk_size"], "release_events": cr["release_events"], "block_runs": ea["block_runs"],
+            "reference_block": ea["reference_block"], "family_alpha": ea["family_alpha"],
+            "release1": dict(ea["release1"]) if ea.get("release1") else None}
+
+
+def extension_block(campaign, launch_record, launch_digest, block, summary_out, reference_summary=None, workers=1,
+                    fault=None, param=None):
+    """Results and meta of one extension block (extension_checks.block_report) for a frozen launch record. The
+    Release 1 tables read are compared with the record's reference manifest (r9 H10), as the v22 tables are."""
+    import extension_checks as ec
+    rec, _ = load_launch_record(launch_record, campaign, launch_digest)
+    cfg = extension_settings(rec, campaign)
+    res, meta = ec.block_report(cfg, block, summary_out, reference_summary, workers, fault, param)
+    if cfg.get("release1") and meta["release1_files"]:
+        for x in reference_manifest_problems(rec, cfg["release1"]["dir"], meta["release1_files"]):
+            res[0].fail(x)
+    return res, meta
+
+
 def _canonical(d) -> bytes:
     return json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()
 
@@ -1098,6 +1130,19 @@ def main(argv=None):
     tr.add_argument("--launch-digest", required=True)
     tr.add_argument("--workers", type=int, default=1, help="runs read in parallel processes (same result)")
     tr.add_argument("--out", required=True)
+    eb = sub.add_parser("extension-block", help="acceptance of a block of runs without a v22 reference (PU0 extension): "
+                        "population tests against the reference block and tracking paired with Release 1; every "
+                        "setting comes from the frozen launch record (extension_acceptance)")
+    eb.add_argument("--campaign", required=True)
+    eb.add_argument("--launch-record", required=True)
+    eb.add_argument("--launch-digest", required=True)
+    eb.add_argument("--block", type=int, required=True)
+    eb.add_argument("--reference-summary", help="the reference block's summary (required for every other block)")
+    eb.add_argument("--summary-out", required=True, help="per-event summary of the block (parquet)")
+    eb.add_argument("--workers", type=int, default=1, help="release chunks read in parallel processes (same result)")
+    eb.add_argument("--inject", choices=extension_faults(), help="test only: the report then carries a failing result")
+    eb.add_argument("--inject-param", help="one number, or two separated by a comma (efficiency_drop: share,bin)")
+    eb.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     t0 = time.time()
     extra_meta = {}
@@ -1109,7 +1154,7 @@ def main(argv=None):
                         and not str(m.__file__).endswith(".py"))
         if notsrc:
             raise SystemExit(f"verifier modules not loaded from their .py source: {notsrc}")
-    if a.cmd in ("tracking-bound", "tracking-release") and Path(a.out).exists():
+    if a.cmd in ("tracking-bound", "tracking-release", "extension-block") and Path(a.out).exists():
         # an earlier report never survives a new run that dies before writing (r9 H10)
         os.rename(a.out, f"{a.out}.superseded.{time.strftime('%Y%m%dT%H%M%S')}.{os.getpid()}")
     if a.cmd == "chunk":
@@ -1151,7 +1196,8 @@ def main(argv=None):
         # the packager's particles_completed (D8) is published as truth/particles: verified as the produced
         # object "particles"; the report keeps the launch record's names (objects_named)
         objects_named = list(objects)
-        objects = ["particles" if o == "particles_completed" else o for o in objects]
+        # likewise the PU0 particles_full (every MCParticle, written per run by reco_tables truth_tables)
+        objects = ["particles" if o in ("particles_completed", "particles_full") else o for o in objects]
         rr = Path(a.runs_root)
         win = chunk_window(a.chunk, a.chunk_size, a.release_events)
         run_dirs = {run: rr / str(run) for run, _, _ in run_intersections(win[0], win[1], a.run_size)}
@@ -1202,6 +1248,14 @@ def main(argv=None):
         paths = sorted(glob.glob(a.summaries))
         S = [json.loads(Path(p).read_text()) for p in paths]
         out = reduce(S, a.release_events, a.chunk_size, a.pileup_mu)
+    elif a.cmd == "extension-block":
+        ipar = [float(x) for x in a.inject_param.split(",")] if a.inject_param else None
+        if ipar is not None:
+            ipar = ipar[0] if len(ipar) == 1 else [ipar[0], int(ipar[1])]
+        out, extra_meta = extension_block(a.campaign, a.launch_record, a.launch_digest, a.block, a.summary_out,
+                                          a.reference_summary, a.workers, a.inject, ipar)
+        extra_meta.update({"campaign": a.campaign, "launch_digest": a.launch_digest,
+                           "launch_record": str(Path(a.launch_record).resolve())})
     elif a.cmd == "tracking-release":
         r = tracking_release(a.campaign, a.launch_record, a.launch_digest, workers=a.workers)
         out = [r]

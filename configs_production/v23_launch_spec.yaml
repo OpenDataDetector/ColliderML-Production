@@ -18,7 +18,7 @@
 # authorization, refuses the rehearsal-only keys (unit_ranges, require_protected_parents false, accepted_shas,
 # require_tracking_bound false, require_tracking_release not true), and resolves relative paths against the
 # repository root.
-decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); production after sign-off"
+decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); 2026-12-06: PU0 extension to all 1,000 Release 1 runs in the same freeze (decisions 4a, 11a), PU0 truth produced for every run, acceptance of runs 8-999 by blocks against runs 0-7 and paired with Release 1 tracking (decision 6); production after sign-off"
 approved_sha: FILL_AT_SIGN_OFF   # not used with --authorization (the authorization file names the commit)
 approved_ref: origin/release/v23
 approved_remote: https://github.com/OpenDataDetector/ColliderML-Production
@@ -28,7 +28,10 @@ retry_allowance: 0.15
 rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTION_PLAN_v3 section 6): wave wall / units per wave;
                                # PU200 tracking at sigmaScattering 5 = the measured ctl rate (r4)
   full_pileup: {digitization: 0.0248, pandora_reco: 0.0350, reco_tables: 0.0118, package_parquet: 0.0100, verify: 0.0300}
-  hard_scatter: {digitization: 0.0312, pandora_reco: 0.0154, reco_tables: 0.0152, package_parquet: 0.0046, verify: 0.0150}
+  # PU0 (1,000 runs, 1,280 chunks): measured on the merged code, 40 runs, 2026-12-06 (testbed/v23_plan/r10/extension/PLAN.md):
+  # tracking 16 runs per node 1,403 s; Pandora 8 runs per node 481 s; reco tables with the truth tables 16 runs per node
+  # 740 s; packaging 21 chunks per node 263 s; verification 13 chunks per node 528 s
+  hard_scatter: {digitization: 0.0244, pandora_reco: 0.0167, reco_tables: 0.0128, package_parquet: 0.0035, verify: 0.0113}
 required_image_ids:            # freeze refuses an image tag that resolves to another id
   ghcr.io/opendatadetector/sw:pr-9: 6187af94c646eb66870a7f624be0df0300b998137d38494554f2b6e1e20d292a
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
@@ -54,9 +57,25 @@ tracking_reference:            # P5 reference populations; freeze hashes their p
   full_pileup: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v22
   hard_scatter: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v22
 tracking_reference_runs:       # [first, last] run that HAS a reference (v22) per campaign: the paired full-release check
-                               # and the reference manifest cover the released runs in this range (and the sample)
+                               # and the reference manifest cover the released runs in this range (and the sample).
+                               # Released runs outside the range (PU0 runs 8-999) need extension_acceptance below.
   full_pileup: [0, 1562]
   hard_scatter: [0, 7]
+extension_acceptance:          # Daniel 2026-12-06, decision 6: acceptance of the released runs that have no v22 pair
+                               # (v23_control.py extension-block, verify/extension_checks.py). Freeze refuses a campaign
+                               # that releases runs outside tracking_reference_runs without this rule.
+  hard_scatter:
+    block_runs: 8              # a block = 8 runs = 10,240 events; 125 blocks
+    reference_block: 0         # runs 0-7 = tracking_reference_runs: the population reference of every other block
+    first_block: 1             # runs 8-15: must be accepted before any run outside blocks 0 and 1 is dispatched;
+                               # afterwards one failing block stops every further dispatch
+    family_alpha: 0.01         # family-wise error rate over 124 blocks x all tests (two-sided Bonferroni bound)
+    release1:                  # tracking paired event by event with the Release 1 tables (same Geant4 events and ids)
+      dir: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v1/parquet
+      prefix: hard_scatter.ttbar.v1
+      events: 1000000          # Release 1 holds events 0-999,999 (runs 0-780 and run 781 entries 0-319); the blocks
+                               # of runs 784-999 have no Release 1 tables and are accepted by the population tests alone
+      missing_events: [891627, 991463]   # no row in the Release 1 tracks table (999,998 of 1,000,000 events have one)
 frozen_tracking_sample:        # P5 run lists (verify/chunk_verify.py FROZEN_TRACKING)
   full_pileup: [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950,
                 1000, 1050, 1100, 1150, 1200, 1250, 1300, 1350, 1400, 1450, 1500, 1550, 1562]
@@ -91,9 +110,10 @@ campaigns:
       pandora_reco: configs_production/hard_scatter/ttbar/v23/pandora_reco_config.yaml
       reco_tables: configs_production/hard_scatter/ttbar/v23/reco_tables_config.yaml
       package_parquet: configs_production/hard_scatter/ttbar/v23/package_parquet_config.yaml
-    parents: [edm4hep.root, generator_particles]
+    parents: [edm4hep.root]     # runs 0-999 (1,280 events each). No v21/v22 parent: truth/particles and
+                               # truth/generator_particles are produced for every run by reco_tables (truth_tables);
+                               # on run 0 they equal the v21 and v22 tables in every column (r10/extension/PLAN.md)
     parent_sources:
       edm4hep.root: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v1/runs/{run}/edm4hep.root
-      generator_particles: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v22/runs/{run}/generator_particles
-    carried: [particles]
+    carried: []
     verify: {particles_contract: particles_pu0}

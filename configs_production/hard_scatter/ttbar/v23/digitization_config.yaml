@@ -14,7 +14,7 @@ common:
   output_base_dir: "/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation"
 
 job_config:
-  n_runs: 8
+  n_runs: 1000                 # all Release 1 PU0 runs (Daniel 2026-12-06)
   runs_per_node: 8
   time_limit: "02:00:00"
   qos: "interactive"
@@ -44,7 +44,7 @@ vertexing_track_links: true      # vertex -> track_id and AMVF weight (VertexTra
 output_tracker_surfaces: true    # tracker_surfaces.csv (frame, thickness, pitch, cells per surface): source of geometry/tracker_surfaces
 digitization_seed_replay_required: true
 digitization_seed_replay:     # D2: the seed string each run had in the version v23 replaces
-  - {runs: [0, 7], seed_string: "ttbar_v20_run{run}"}
+  - {runs: [0, 999], seed_string: "ttbar_v20_run{run}"}
 num_seeds_per_spm: 40
 
 output_sim_with_tracks: true  # Pandora handoff (calo SimHits + MCParticles + ActsTracks)

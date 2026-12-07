@@ -6,7 +6,13 @@ v23 = v22 rerun from the tracking stage with (Daniel, 2026-11-21):
     PRODUCTION_PLAN_v5): PU0 7.5 (option B, the 2 T scattering window at 3 T; PU0 P5 passes, r5 and r6), PU200 5
     (option B lost 0.7-3.6% in every conclusive PU200 bin, r6; PU200 P5 at 5 accepted as no significant loss);
   * the digitisation seed string of the version each run replaces (D2):
-    PU0 runs 0-7 and PU200 runs 0-15 from v20, PU200 runs 16-1562 from v22;
+    PU0 runs 0-7 and PU200 runs 0-15 from v20, PU200 runs 16-1562 from v22; PU0 runs 8-999 (no earlier
+    version) use the formula of runs 0-7;
+  * PU0 extension (Daniel 2026-12-06, decisions 4a and 11a): all 1,000 Release 1 PU0 runs (1,280,000 events,
+    1,280 chunks of 1,000). Runs 8-999 have no v21/v22 parent, so truth/particles and truth/generator_particles
+    are produced for every PU0 run by the reco_tables stage (truth_tables: convert_particles_full.py on the Geant4
+    file and the run's ACTS particles). On run 0 the produced tables equal the v21 and v22 ones in every column
+    (testbed/v23_plan/r10/extension/PLAN.md), so runs 0-7 follow the same path and nothing is carried;
   * AMVF primary vertexing, packaged as reco/vertices;
   * packaging: rows sorted by event_id (D3), n_shared_hits from hit_ids,
     Release 1 detector codes for the tracker volumes, tracker_simhits.hit_index filled, pfos.goodness_of_pid and
@@ -52,8 +58,17 @@ JOBS = [
     ("full_pileup/ttbar/v22/package_parquet_config.yaml", "full_pileup/ttbar/v23/package_parquet_config.yaml", "package"),
 ]
 
+# PU0 extension: number of Release 1 hard_scatter ttbar runs (1,280 events each) and of release chunks (1,000 events)
+PU0_RUNS = 1000
+PU0_RUN_SIZE = 1280
+PU0_RELEASE = PU0_RUNS * PU0_RUN_SIZE
+PU0_CHUNK = 1000
+PU0_CHUNKS = (PU0_RELEASE + PU0_CHUNK - 1) // PU0_CHUNK
+
 SEED_REPLAY = {
-    "hard_scatter": [((0, 7), "ttbar_v20_run{run}")],
+    # runs 0-7: the v20 string (D2). Runs 8-999 were never digitised after Release 1; they take the same formula,
+    # so that the eight reference runs and the others are one population (one rule, no boundary at run 8).
+    "hard_scatter": [((0, PU0_RUNS - 1), "ttbar_v20_run{run}")],
     "full_pileup": [((0, 15), "ttbar_v20_run{run}"), ((16, 1562), "ttbar_v22_run{run}")],
 }
 
@@ -124,6 +139,19 @@ PROVENANCE = {
         "  container_json: 'provenance/package_parquet/chunk{unit}_inputs.json'   # files read and written by the chunk\n"
     ),
 }
+
+# PU0 reco_tables: the truth tables of the run and their provenance (inputs and outputs of the stage)
+PU0_TRUTH_TABLES = (
+    "truth_tables:                 # Daniel 2026-12-06: PU0 truth is produced for every run (runs 8-999 have no v21/v22 parent)\n"
+    "  particles_full: true        # every MCParticle -> <run>/particles_full, published as truth/particles\n"
+    "  generator_particles: hard_scatter   # generator history of the hard scatter -> truth/generator_particles\n"
+    "  native_particles: particles # perigee_d0/z0 and vertex_primary from the run's ACTS particles and particles.root\n"
+)
+PU0_RECO_TABLES_PROVENANCE = (
+    "  inputs: ['reco_parts/reco_part_*.root|reco_edm4hep.root', edm4hep.root, 'particles/*.parquet', particles.root]\n"
+    "  outputs: ['calo_cells/*.parquet', 'calo_clusters/*.parquet', 'pfos/*.parquet',\n"
+    "            'particles_full/*.parquet', 'generator_particles/*.parquet']\n"
+)
 
 TRACKING_EXTRA = (
     "seeding_bfield_tesla: 3.0     # ACTS seed finder field = ODD solenoid (v22 and earlier: ACTS default 2 T)\n"
@@ -200,6 +228,13 @@ def build(src, dst, kind, base):
             "\nreset_randgauss_per_event: true   # Daniel 2026-11-29: k4run gets K4ODD_RESET_RANDGAUSS_PER_EVENT=1, so each\n"
             "                                  # event's calo response is independent of its predecessors (the image\n"
             "                                  # tests the variable's presence only; testbed/v23_plan/r6)\n")
+    if campaign == "hard_scatter" and kind in ("tracking", "pandora", "reco_tables"):
+        t = sub_once(r"^(\s*)n_runs: 8\b.*$", lambda m: m.group(1) + f"n_runs: {PU0_RUNS}                 # all Release 1 PU0 runs "
+                     "(Daniel 2026-12-06)", t, dst)
+    if campaign == "hard_scatter" and kind == "reco_tables":
+        if re.search(r"^truth_tables:", t, re.M):
+            sys.exit(f"{dst}: truth_tables already present")
+        t = t.rstrip("\n") + "\n" + PU0_TRUTH_TABLES
     for key in ("output_base_dir", "input_base_dir"):
         t = re.sub(rf'^(\s*){key}: "(?:{re.escape(ST)}|{re.escape(PUB)})".*$',
                    lambda m: f'{m.group(1)}{key}: "{base}"', t, flags=re.M)
@@ -225,11 +260,20 @@ def build(src, dst, kind, base):
             t = sub_once(r"^(\s*)n_runs: 1001\b.*$",
                          lambda m: m.group(1) + "n_runs: 1000                 # chunks: events 0-99 ... 99900-99999 (100,000 events)",
                          t, dst)
+        gen_note = ("# per-run tables written by reco_tables (truth_tables)" if campaign == "hard_scatter"
+                    else "# per-run tables linked from v22 (unchanged)")
         t = sub_once(r"^(\s*- pfos\b.*)$",
                      lambda m: m.group(1)
-                     + "\n  - generator_particles        # per-run tables linked from v22 (unchanged)"
+                     + f"\n  - generator_particles        {gen_note}"
                      + "\n  - vertices                   # AMVF, from performance_vertexing.root", t, dst)
-        release = 10240 if campaign == "hard_scatter" else 100000
+        if campaign == "hard_scatter":
+            t = sub_once(r"^(\s*)n_runs: 11\b.*$",
+                         lambda m: m.group(1) + f"n_runs: {PU0_CHUNKS}                 # chunks: events 0-999 ... "
+                         f"{PU0_RELEASE - PU0_CHUNK}-{PU0_RELEASE - 1} ({PU0_RELEASE:,} events)", t, dst)
+            t = sub_once(r"^(\s*- vertices\b.*)$",
+                         lambda m: m.group(1) + "\n  - particles_full             # every MCParticle, published as "
+                         "truth/particles (written per run by reco_tables)", t, dst)
+        release = PU0_RELEASE if campaign == "hard_scatter" else 100000
         t = t.rstrip("\n") + (
             f"\nrelease_events: {release}         # chunks are cut from the release, not the run dirs\n"
             "sort_by_event_id: true         # D3: outer rows strictly ascending in event_id\n"
@@ -254,7 +298,14 @@ def build(src, dst, kind, base):
                          lambda m: m.group(1) + "\n  - particles_completed        # D8: Release 1 truth/particles + dropped rows", t, dst)
             t += ("truth_completion:              # D8: base of particles_completed (Release 1, read-only)\n"
                   f"  base_dir: \"{V1_TRUTH}\"\n")
-    return t.rstrip("\n") + "\n\n" + PROVENANCE[kind]
+    prov = PROVENANCE[kind]
+    if campaign == "hard_scatter" and kind == "reco_tables":
+        a = ("  inputs: ['reco_parts/reco_part_*.root|reco_edm4hep.root', edm4hep.root]\n"
+             "  outputs: ['calo_cells/*.parquet', 'calo_clusters/*.parquet', 'pfos/*.parquet']\n")
+        if prov.count(a) != 1:
+            sys.exit("reco_tables provenance block changed: update PU0_RECO_TABLES_PROVENANCE")
+        prov = prov.replace(a, PU0_RECO_TABLES_PROVENANCE)
+    return t.rstrip("\n") + "\n\n" + prov
 
 
 def main():

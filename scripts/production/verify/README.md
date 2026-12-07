@@ -16,6 +16,8 @@ writers, converters or packagers.
 | `released_endpoint.py` | E1: P11 on the released tables (tracks, hit membership vs tracksummary, PFO edges and payload, cluster cells, calo cells, resources), both Pandora layouts; `mutation_suite` on released relations |
 | `chunk_verify.py` | E4: per-chunk verifier over the chunk's own shards and run-local intersections; per-chunk summaries; release-wide `reduce`; frozen production tracking bound (P5 rule per campaign: PU0 signed rule, PU200 no significant loss); `tracking-release`, the full-release P5 check after production; `--workers` reads runs in parallel processes (same result) |
 | `selftest_chunks.py` | self-test cases for chunk_verify (window arithmetic, multi-run fixture chunk, mutations, reduce) |
+| `extension_checks.py` | acceptance of released runs without a v22 pair, by blocks of runs (`chunk_verify.py extension-block`, settings from the launch record's `extension_acceptance`): per-event summary of the packaged tables, population tests against the reference block, tracking paired event by event with Release 1; one statistic (signed sum of ratios of per-event sums, variance over events), pass rule abs(z) <= z_crit with a two-sided Bonferroni bound over blocks x tests; injected faults for demonstrations (never binding) |
+| `selftest_extension.py` | synthetic release with Release 1 tables; clean blocks pass, every injected or built-in fault fails its result |
 
 Self-test (login node, about 1 min):
 
@@ -62,3 +64,11 @@ and check `tracker_surfaces` for the version's geometry table (`geometry/tracker
 unique surface key, Release 1 detector code, orthonormal right-handed frame, positive thickness, pitch and cell
 counts, every surface of the chunk's tracker hits and simhits present, no cluster larger than its surface. It runs
 with chunk 0. Self-test: 219 cases pass; 23 digested verifier files.
+r10 extension (2026-12-06, Daniel's decision 6): `extension_checks.py`, `selftest_extension.py` and the
+`extension-block` subcommand of `chunk_verify.py`. PU0 v23 releases 1,000 runs, of which runs 0-7 are paired with v22
+(P4-P7). The other runs are accepted block by block (8 runs, 10,240 events): `v23_control.py extension-block <record>
+--campaign hard_scatter --block k` runs the frozen verifier and binds the report (launch digest, verifier digests,
+the accepted chunk manifests' shard bytes, the Release 1 tables of the reference manifest, the reference block's
+summary). Block 0 (runs 0-7) is the reference; block 1 must be accepted before a later run is dispatched; a failing
+block stops dispatch. Events 1,000,000 and above have no Release 1 tables: those blocks are accepted by the
+population tests alone, and the report says so.

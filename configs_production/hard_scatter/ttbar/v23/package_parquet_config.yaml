@@ -17,7 +17,7 @@ common:
   output_base_dir: "/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation"   # = output_base_dir below (run_stage version dir)
 
 job_config:
-  n_runs: 11                   # chunks: events 0-999 ... 10000-10239
+  n_runs: 1280                 # chunks: events 0-999 ... 1279000-1279999 (1,280,000 events)
   runs_per_node: 11
   time_limit: "00:30:00"
   qos: "interactive"
@@ -40,15 +40,16 @@ objects:
   - calo_cells
   - calo_clusters
   - pfos
-  - generator_particles        # per-run tables linked from v22 (unchanged)
+  - generator_particles        # per-run tables written by reco_tables (truth_tables)
   - vertices                   # AMVF, from performance_vertexing.root
+  - particles_full             # every MCParticle, published as truth/particles (written per run by reco_tables)
 
 remap_particle_ids: true       # ACTS 0..N-1 ids -> MCParticle index (Release 1 id)
 sim_input_name: edm4hep.root   # per-run symlink to v1, used to build the id map
 track_covariance: true         # 5x5 covariance + fit quality from the ROOT summaries
 compression: "snappy"
 row_group_size: 100000
-release_events: 10240         # chunks are cut from the release, not the run dirs
+release_events: 1280000         # chunks are cut from the release, not the run dirs
 sort_by_event_id: true         # D3: outer rows strictly ascending in event_id
 vertex_links: true             # reco/vertices track_ids, track_weights, truth_interaction(_dz)
 drop_columns:                  # P-D3: no time measurement in the geometric digitisation

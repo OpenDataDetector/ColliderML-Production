@@ -9,7 +9,6 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "scripts" / "postprocessing"))
-pytest.importorskip("scipy")
 cpf = pytest.importorskip("convert_particles_full")
 
 # Two pp interactions in one merged event, generator record first (as in the merged HepMC):
@@ -33,6 +32,30 @@ def daughters():
 def test_interactions_numbered_from_particle_zero():
     inter = cpf.interactions(PARENTS, len(PARENTS))
     assert inter.tolist() == [0] * 10 + [1] * 4 + [0]
+
+
+def test_interactions_equal_scipy_connected_components():
+    """The numpy labelling equals scipy's connected components on random forests with cross links (long chains,
+    several parents, isolated particles), numbered by the lowest index of each part."""
+    sp = pytest.importorskip("scipy.sparse")
+    from scipy.sparse.csgraph import connected_components
+    rng = np.random.default_rng(7)
+    for n in (1, 2, 50, 400, 3000):
+        parents = [[] for _ in range(n)]
+        for i in range(1, n):
+            k = rng.choice([0, 1, 1, 1, 2])
+            # mostly a recent particle (long chains), sometimes any earlier one, sometimes a LATER one
+            for _ in range(k):
+                parents[i].append(int(rng.integers(max(0, i - 3), i)) if rng.random() < 0.9 else int(rng.integers(0, n)))
+        src = [i for i, ps in enumerate(parents) for _ in ps]
+        dst = [q for ps in parents for q in ps]
+        _, lab = connected_components(sp.coo_matrix((np.ones(len(src), np.int8), (src, dst)), shape=(n, n)), directed=False)
+        first = np.full(lab.max() + 1, n, dtype=np.int64)
+        np.minimum.at(first, lab, np.arange(n))
+        order = np.empty_like(first)
+        order[np.argsort(first)] = np.arange(len(first))
+        assert cpf.interactions(parents, n).tolist() == order[lab].tolist()
+    assert cpf.interactions([], 0).tolist() == []
 
 
 def test_generator_rows_scope():
