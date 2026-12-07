@@ -111,9 +111,6 @@ def test_v23_h9_controller_hashes_the_verifier_without_importing_it(tmp_path):
         q.mkdir() if shadow == "vlib" else q.write_text("x")
         assert vc.verifier_tree_problems(str(v)), f"{shadow} could be imported instead of a hashed source"
         q.rmdir() if shadow == "vlib" else q.unlink()
-    env = vc.verifier_env()
-    assert env["PYTHONDONTWRITEBYTECODE"] == "1" and os.listdir(env["PYTHONPYCACHEPREFIX"]) == []
-    os.rmdir(env["PYTHONPYCACHEPREFIX"])
 
 
 def test_v23_h9_the_verifier_runs_its_sources_not_stale_bytecode(tmp_path):

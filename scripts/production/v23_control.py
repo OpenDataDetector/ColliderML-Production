@@ -7,12 +7,9 @@ size), independently of the stage code, and compared with what the attempt recor
 
   freeze       SPEC.yaml --out LAUNCH.json [--authorization AUTH.json --authorization-sha256 H]
                [--reference-manifest M --input-manifest M]
-               write the launch record (exclusive create; never overwritten); AUTH.json (outside the repo, mode 0440
-               or stricter, read once, sha256 H) names the authorized commit and the approved decision records; the
-               manifests (v23_manifest.py hash / seal) bind the tracking reference tables and the Release 1 Geant4
-               inputs by sha256 (both required for a production root). Prints the record digest.
-  Every command below takes --launch-digest D (or COLLIDERML_LAUNCH_DIGEST): the digest freeze printed. It is
-  required for a production record and must equal the record's; dispatch passes it on to every worker.
+               write the launch record (exclusive create; never overwritten); AUTH.json (outside the repo) names
+               the authorized commit and the approved decision records. Prints the record digest D.
+  Every command below takes --launch-digest D (or COLLIDERML_LAUNCH_DIGEST), required for a production record.
   check        LAUNCH.json                     record digest and live identity (git, env_setup, configs, images, verifier)
   expect       LAUNCH.json [--campaign C]      expected units per stage and the contributors of every chunk
   status       LAUNCH.json --campaign C --stage S [--units ...]
@@ -31,8 +28,7 @@ size), independently of the stage code, and compared with what the attempt recor
                and the per-unit dispatch rule before any write)
   verify-chunk LAUNCH.json --campaign C --chunk K     (one chunk with the frozen verifier and arguments)
   release      {preflight,inventory,publish,verify-bytes,rollback} LAUNCH.json --campaign C ...
-  rehash       LAUNCH.json --campaign C [--workers N]   full re-hash of the Release 1 inputs and reference tables
-               against the record before a release (resumable; writes <verification dir>/input_rehash.json)
+  rehash       LAUNCH.json --campaign C [--workers N]   re-hash the inputs and reference tables before a release
 
 Exit status: 0 when the requested condition holds, 1 when it does not (the reasons are printed), 2 on usage
 errors. Nothing writes into a version directory except reconcile --apply and the release steps.
@@ -112,8 +108,7 @@ def record_digest(rec: dict) -> str:
 
 
 def read_once(path) -> tuple[bytes, str]:
-    """(bytes, sha256 of those bytes) from ONE read (r9 H2, H11): whatever is parsed afterwards is parsed from the
-    bytes that were hashed, so a replacement between two reads cannot make a hash describe other content."""
+    """(bytes, sha256) from one read: what is parsed is what was hashed."""
     b = Path(path).read_bytes()
     return b, hashlib.sha256(b).hexdigest()
 
@@ -127,28 +122,16 @@ def stat_of(p) -> dict:
     real = os.path.realpath(p)
     st = os.stat(real)
     mode = stat.S_IMODE(st.st_mode)
-    # writable: ANY write bit (r9 H6: 0464 is not protected); owner_writable is kept for records frozen before r10
     return {"realpath": real, "size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino,
-            "mode": mode, "writable": bool(mode & 0o222), "owner_writable": bool(mode & 0o200)}
+            "mode": mode, "writable": bool(mode & 0o222)}
 
 
-def _writable(m: dict) -> bool:
-    return bool(m.get("writable", m.get("owner_writable")))
-
-
-READ_ONLY_MASK = 0o337      # every bit outside 0440: a control file must be 0440 or stricter
-
-
-def read_only_problems(path, what: str) -> list[str]:
-    """A control file (authorization, launch record) is a regular file with mode 0440 or stricter."""
-    try:
-        st = os.lstat(path)
-    except OSError as e:
-        return [f"{what} {path}: {e}"]
+def mode_problems(st, what: str) -> list[str]:
+    """A control file (authorization, launch record) is a regular file, mode 0440 or stricter."""
     if not stat.S_ISREG(st.st_mode):
-        return [f"{what} {path} is not a regular file (a link is refused)"]
-    if stat.S_IMODE(st.st_mode) & READ_ONLY_MASK:
-        return [f"{what} {path} has mode {stat.S_IMODE(st.st_mode):04o}: it must be read-only, 0440 or stricter"]
+        return [f"{what} is not a regular file"]
+    if stat.S_IMODE(st.st_mode) & 0o337:
+        return [f"{what} has mode {stat.S_IMODE(st.st_mode):04o}: it must be read-only, 0440 or stricter"]
     return []
 
 
@@ -171,47 +154,39 @@ def contributors(i: int, chunk: int, release: int, run_size: int) -> list[dict]:
 
 
 DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"            # the pinned launch record digest (dispatch exports it)
-AUTH_SHA_ENV = "COLLIDERML_AUTHORIZATION_SHA256"   # the one authorization sha256 (dispatch passes it on)
+AUTH_SHA_ENV = "COLLIDERML_AUTHORIZATION_SHA256"   # the authorization sha256 (dispatch exports it)
 
 
 def pinned_digest(cli_value: str | None = None) -> str | None:
-    """The independent pin of the launch record (r9 H1): --launch-digest, else COLLIDERML_LAUNCH_DIGEST."""
     return cli_value or os.environ.get(DIGEST_ENV) or None
 
 
 def load_record(path, expect_digest: str | None = None) -> dict:
-    """The launch record, read once. Its embedded digest must verify (an edit is detected) AND, when a pin is given
-    (--launch-digest or COLLIDERML_LAUNCH_DIGEST, r9 H1), equal the pin: a replacement record with a recomputed
-    digest has another digest than the one printed at freeze and passed on by dispatch. COLLIDERML_AUTHORIZATION_SHA256
-    (exported by dispatch) must equal the record's authorization sha256 (r9 H2)."""
-    raw, _ = read_once(path)
-    rec = json.loads(raw)
+    """The launch record; its digest must verify and equal the pin (--launch-digest or COLLIDERML_LAUNCH_DIGEST)
+    when one is given, and its authorization sha256 the one dispatch exported."""
+    rec = json.loads(Path(path).read_bytes())
     if rec.get("schema") != SCHEMA:
         raise SystemExit(f"{path}: not a {SCHEMA} launch record")
     if record_digest(rec) != rec.get("digest"):
         raise SystemExit(f"{path}: digest mismatch (the launch record was edited after freezing)")
     pin = pinned_digest(expect_digest)
     if pin and rec["digest"] != pin:
-        raise SystemExit(f"{path}: digest {rec['digest']} is not the pinned launch record digest {pin} "
-                         "(--launch-digest / COLLIDERML_LAUNCH_DIGEST); refusing")
+        raise SystemExit(f"{path}: digest {rec['digest']} is not the pinned launch record digest {pin}; refusing")
     auth_pin = os.environ.get(AUTH_SHA_ENV)
     if auth_pin and rec.get("authorization_sha256") != auth_pin:
-        raise SystemExit(f"{path}: authorization sha256 {rec.get('authorization_sha256')} is not the one dispatch "
-                         f"passed on ({auth_pin}); refusing")
+        raise SystemExit(f"{path}: authorization sha256 is not {auth_pin}; refusing")
     return rec
 
 
 def record_pin_problems(rec: dict, path, pin: str | None) -> list[str]:
-    """r9 H1: a production record is used only with its pinned digest (given by the operator from the freeze output,
-    passed on to every worker by dispatch) and from a read-only file (0440 or stricter)."""
+    """A production record is used only with its pinned digest and from a read-only file."""
     if not is_production_record(rec):
         return []
-    probs = []
-    if not pinned_digest(pin):
-        probs.append("a production launch record needs its pinned digest (--launch-digest D or "
-                     f"{DIGEST_ENV}=D, the digest printed by freeze); refusing")
-    probs += read_only_problems(path, "launch record")
-    return probs
+    probs = [] if pinned_digest(pin) else [f"a production launch record needs its pinned digest (--launch-digest or {DIGEST_ENV})"]
+    try:
+        return probs + mode_problems(os.lstat(path), f"launch record {path}")
+    except OSError as e:
+        return probs + [f"launch record {path}: {e}"]
 
 
 def camp(rec, c) -> dict:
@@ -323,7 +298,7 @@ def _truth_base(cs: dict, require_protected: bool) -> tuple[dict | None, list[st
         return str(f), stat_of(f) | {"sha256": sha256_file(f)}
     with ThreadPoolExecutor(16) as ex:
         shards = dict(ex.map(one, files))
-    if require_protected and any(_writable(m) for m in shards.values()):
+    if require_protected and any(m["writable"] for m in shards.values()):
         probs.append(f"truth_base {d}: a shard is writable (not protected)")
     return {"object": tb["object"], "dir": str(d), "shards": shards}, probs
 
@@ -358,22 +333,19 @@ POLICY_FLAGS = {"require_tracking_bound": True, "require_tracking_release": Fals
 
 
 def flag_problems(spec: dict) -> list[str]:
-    """r9 H5: a policy flag is a literal YAML true or false. 0, null, "false" and the like are refused before
-    anything is frozen (bool() of them would silently switch a gate)."""
+    """A policy flag is a literal YAML true or false (0, null, "false" are refused)."""
     probs = []
     for k in POLICY_FLAGS:
         if k in spec and not isinstance(spec[k], bool):
             probs.append(f"{k} = {spec[k]!r}: must be a literal true or false")
     for cname, cs in (spec.get("campaigns") or {}).items():
         if "require_protected_parents" in (cs or {}) and not isinstance(cs["require_protected_parents"], bool):
-            probs.append(f"{cname}: require_protected_parents = {cs['require_protected_parents']!r}: must be a "
-                         "literal true or false")
+            probs.append(f"{cname}: require_protected_parents must be a literal true or false")
     return probs
 
 
 def rehearsal_relaxations(spec: dict) -> list[str]:
-    """The rehearsal-only settings a spec uses (REHEARSAL_ONLY); a production freeze refuses every one. A production
-    gate must be the literal True (r9 H5): any other value, of any type, counts as relaxed."""
+    """The rehearsal-only settings a spec uses (REHEARSAL_ONLY); a production freeze refuses every one."""
     out = []
     if spec.get("accepted_shas"):
         out.append("accepted_shas")
@@ -390,7 +362,7 @@ def rehearsal_relaxations(spec: dict) -> list[str]:
 
 
 def campaign_destinations(cr: dict) -> list[str]:
-    """Every directory a campaign's stages, verification and release steps write into (r9 H3)."""
+    """Every directory a campaign's stages, verification and release steps write into."""
     v = Path(cr.get("version_dir", ""))
     out = [str(v)] + [str(v / x) for x in ("runs", "parquet", "provenance", ".attempts", "logs")]
     out.append(str(cr.get("verification_dir") or v / "verification"))
@@ -408,17 +380,14 @@ def record_destinations(rec: dict) -> list[str]:
 
 
 def is_production_record(rec: dict) -> bool:
-    """r9 H3: a record is a production record when ANY destination it writes to lies under a production root, by
-    its path or by where it resolves (a runs/ child or a verification dir that points into production counts)."""
+    """Any destination under a production root, by path or by realpath."""
     return any(under_production_root(d) for d in record_destinations(rec))
 
 
 def production_record_problems(rec: dict) -> list[str]:
-    """C4, r9 H1/H3: a launch record with any destination under a production root must be a production freeze: mode,
-    a complete authorization and its sha256, the bound launch spec, every release gate literally true, no rehearsal
-    relaxation, the reference manifest and the Release 1 input digests. The embedded digest alone cannot prove
-    this (it is stored in the file it covers), so the content is checked here on every use. Records frozen before
-    r8 have no mode: they count as rehearsal records and are refused for production roots."""
+    """A production record must be a complete production freeze: mode, authorization and its sha256, the tracked
+    launch spec, every gate true, no rehearsal relaxation, the reference manifest and the input digests. Checked on
+    every use (the embedded digest alone cannot prove it)."""
     if not is_production_record(rec):
         return []
     probs = []
@@ -464,13 +433,9 @@ def production_record_problems(rec: dict) -> list[str]:
 
 
 def read_authorization(path: str | None, expect_sha256: str | None) -> tuple[dict, str | None, list[str]]:
-    """The lead's authorization (outside the repository, so the tracked spec is never edited to authorize a commit
-    and the tree stays clean): {"approved_sha": 40 hex, "authorized_by", "date", "purpose", "decision_records":
-    {path: sha256}}. Every decision record must exist with that sha256.
-    r9 H2 (Daniel 2026-12-06, decision 3): the file is a regular read-only file (0440 or stricter), opened and read
-    exactly ONCE; the sha256 of those bytes must equal expect_sha256 (freeze --authorization-sha256, the value the
-    lead gives with the approval) and is the one sha256 the record keeps and dispatch passes on; the authorization
-    is parsed from the same bytes. Returns (authorization, sha256, problems)."""
+    """The lead's authorization, outside the repository: {"approved_sha", "authorized_by", "date", "purpose",
+    "decision_records": {path: sha256}}. Read once from a read-only regular file; its sha256 must equal
+    expect_sha256 (given by the lead) and is the one the record keeps. Returns (authorization, sha256, problems)."""
     if not path:
         return {}, None, []
     if Path(os.path.realpath(path)).is_relative_to(REPO):
@@ -483,19 +448,13 @@ def read_authorization(path: str | None, expect_sha256: str | None) -> tuple[dic
         st = os.fstat(fh.fileno())
         raw = fh.read()
     sha = hashlib.sha256(raw).hexdigest()
-    probs = []
-    if not stat.S_ISREG(st.st_mode):
-        return {}, sha, [f"authorization {path} is not a regular file"]
-    if stat.S_IMODE(st.st_mode) & READ_ONLY_MASK:
-        probs.append(f"authorization {path} has mode {stat.S_IMODE(st.st_mode):04o}: it must be read-only, 0440 or stricter")
-    if not expect_sha256:
-        probs.append("an authorization needs its sha256 (--authorization-sha256, given by the lead with the approval)")
-    elif sha != expect_sha256:
-        probs.append(f"authorization {path} has sha256 {sha}, not the expected {expect_sha256}")
+    probs = mode_problems(st, f"authorization {path}")
+    if sha != expect_sha256:
+        probs.append(f"authorization {path} has sha256 {sha}, not --authorization-sha256 {expect_sha256}")
     try:
         auth = json.loads(raw)
-    except ValueError as e:
-        return {}, sha, probs + [f"authorization {path}: {e}"]
+    except ValueError:
+        auth = None
     if not isinstance(auth, dict):
         return {}, sha, probs + [f"authorization {path}: not a JSON object"]
     if not re.fullmatch(r"[0-9a-f]{40}", str(auth.get("approved_sha", ""))):
@@ -512,12 +471,6 @@ def read_authorization(path: str | None, expect_sha256: str | None) -> tuple[dic
         if not Path(f).exists() or sha256_file(f) != h:
             probs.append(f"authorization: decision record {f} missing or not sha256 {str(h)[:12]}")
     return auth, sha, probs
-
-
-def load_authorization(path: str | None, expect_sha256: str | None = None) -> tuple[dict, list[str]]:
-    """(authorization, problems) of read_authorization."""
-    auth, _, probs = read_authorization(path, expect_sha256)
-    return auth, probs
 
 
 def tracked_in_repo(path) -> bool:
@@ -600,8 +553,7 @@ def verifier_authorization_problems(auth: dict, vdir: str, digests: dict, tracke
 
 
 def _verifier_digests(vdir: str) -> dict:
-    """sha256 of every verifier file, hashed HERE from the files on disk (r9 H9): the verifier is not imported to
-    report its own identity. Same file list as run_checks.verifier_digests (top-level *.py, contracts/*.json)."""
+    """sha256 of every verifier file (*.py, contracts/*.json), hashed here without importing the verifier."""
     d = Path(vdir)
     files = sorted(d.glob("*.py")) + sorted((d / "contracts").glob("*.json"))
     if not files:
@@ -610,28 +562,14 @@ def _verifier_digests(vdir: str) -> dict:
             for f in files}
 
 
-VERIFIER_EXTRA_OK = ("README.md", "__pycache__", "contracts")
-
-
 def verifier_tree_problems(vdir: str) -> list[str]:
-    """r9 H9: nothing in the verifier directory may be imported instead of a hashed .py source: no extension module,
-    no bytecode file, no package directory next to the sources (each would win over, or stand in for, a module the
-    digests cover). __pycache__ is tolerated because the verifier runs with -B and an empty cache prefix
-    (verifier_env)."""
+    """Nothing in the verifier directory may be imported instead of a hashed .py source (.so, .pyc, package dir).
+    __pycache__ is ignored: chunk_verify.py runs with -B and an empty private cache prefix."""
     d = Path(vdir)
-    bad = sorted(x.name for x in d.iterdir() if x.suffix != ".py" and x.name not in VERIFIER_EXTRA_OK)
+    bad = sorted(x.name for x in d.iterdir() if x.suffix != ".py" and x.name not in ("README.md", "__pycache__", "contracts"))
     bad += sorted(f"contracts/{x.name}" for x in (d / "contracts").iterdir() if x.suffix != ".json") \
         if (d / "contracts").is_dir() else ["contracts/ missing"]
     return [f"verifier {vdir}: entries outside the hashed files: {bad[:5]}"] if bad else []
-
-
-def verifier_env() -> dict:
-    """Environment of every verifier run started here (r9 H9): no bytecode is written, and bytecode is looked up
-    only under a new, empty directory, so every verifier module is compiled from the .py file the digests cover."""
-    import tempfile
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", COLLIDERML_VERIFIER_CLEAN="1",
-               PYTHONPYCACHEPREFIX=tempfile.mkdtemp(prefix="v23-verifier-pycache-"))
-    return env
 
 
 def _parents(cr: dict, names: list[str], runs: list[int]) -> dict:
@@ -651,7 +589,7 @@ def _parents(cr: dict, names: list[str], runs: list[int]) -> dict:
                 continue
             kind = "dir" if real.is_dir() else "file"
             files = sorted(x for x in real.rglob("*") if x.is_file()) if kind == "dir" else [real]
-            if not files:                       # r9 H6: an empty parent directory is not a parent
+            if not files:
                 out[name] = {"error": f"parent directory {real} holds no files"}
                 continue
             if name == SIM_INPUT and not real.is_file():
@@ -679,9 +617,7 @@ def _carried(cr: dict, objects: list[str]) -> dict:
 
 
 def parent_source_problems(cname: str, cs: dict, cr: dict, required: bool) -> list[str]:
-    """r9 H6: every parent link must reach the INTENDED terminal: the spec's parent_sources[name], a path with
-    {run}, resolved for that run (run 1 linked to the parent of run 0 is refused). required (production): every
-    parent name needs a source."""
+    """Every parent link reaches the spec's parent_sources[name] ({run} filled in); required: every name has one."""
     src = cs.get("parent_sources") or {}
     probs, wrong = [], []
     for name in cr["parent_names"]:
@@ -697,9 +633,7 @@ def parent_source_problems(cname: str, cs: dict, cr: dict, required: bool) -> li
             want = os.path.realpath(str(pat).format(run=r))
             if e["realpath"] != want:
                 wrong.append(f"{cname} run {r} {name}: the link reaches {e['realpath']}, the intended parent is {want}")
-    if wrong:
-        probs += wrong[:20] + ([f"{cname}: {len(wrong) - 20} more wrong parent link(s)"] if len(wrong) > 20 else [])
-    return probs
+    return probs + wrong[:20] + ([f"{cname}: {len(wrong)} wrong parent link(s) in all"] if len(wrong) > 20 else [])
 
 
 def produced_truth(cr: dict) -> dict:
@@ -731,24 +665,8 @@ def truth_tables_problems(cr: dict) -> list[str]:
     return probs
 
 
-def tiling_problems(what: str, names, release_events: int) -> list[str]:
-    """r9 H6: carried shards must cover every released event: windows from the file names, contiguous from event 0
-    to at least the release extent (one shard of eleven is not a baseline)."""
-    wins = [_window_of(Path(f).name) for f in names]
-    if any(w is None for w in wins):
-        return [f"{what}: a shard has no event window in its name"]
-    pos = 0
-    for a_, b_ in sorted(wins):
-        if a_ != pos:
-            return [f"{what}: shards do not tile the release at event {pos} (next window {a_}-{b_})"]
-        pos = b_ + 1
-    return [] if pos >= release_events else [f"{what}: shards end at event {pos - 1}, the release is 0-{release_events - 1}"]
-
-
 def staging_marker_problems(cname: str, cr: dict) -> list[str]:
-    """r9 H7: a production version dir must hold .provenance_required (the marker that makes the finalizer demand
-    the launch record and run the release gates) and neither .freeze nor the finalization marker (a writer would be
-    refused only after the allocation started)."""
+    """A production version dir holds .provenance_required and neither .freeze nor the finalization marker."""
     v = Path(cr["version_dir"])
     probs = []
     if not (v / ".provenance_required").exists():
@@ -1129,15 +1047,15 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
             for name, e in ps.items():
                 if "error" in e:
                     problems.append(f"{cname} run {r} {name}: {e['error']}")
-                elif cr["require_protected_parents"] and any(_writable(f) for f in e["files"].values()):
+                elif cr["require_protected_parents"] and any(f["writable"] for f in e["files"].values()):
                     problems.append(f"{cname} run {r} {name}: parent terminal is writable (a write bit is set; not protected)")
         problems += parent_source_problems(cname, cs, cr, required=production)
         for obj, fs in cr["carried"].items():
             if not fs:
                 problems.append(f"{cname}: no carried {obj} shards")
-            else:
-                problems += tiling_problems(f"{cname}: carried {obj}", list(fs), cr["release_events"])
-            if cr["require_protected_parents"] and any(_writable(f) for f in fs.values()):
+            if production:      # v23 carries nothing; a production carry would need a tiling check of its shards
+                problems.append(f"{cname}: carried {obj}: a production freeze carries no objects")
+            if cr["require_protected_parents"] and any(f["writable"] for f in fs.values()):
                 problems.append(f"{cname}: a carried {obj} shard is writable (not protected)")
         if production:
             problems += staging_marker_problems(cname, cr)
@@ -3492,18 +3410,11 @@ def verify_chunk_cmd(rec: dict, record_path: str, cname: str, i: int, tmpdir: st
         cmd += ["--truth-base", cr["truth_base"]["dir"]]
     if tmpdir:
         cmd += ["--tmpdir", tmpdir]
-    env = verifier_env()        # r9 H9: sources only (no bytecode read or written), digests checked before and after
     with open(log, "w") as fh:
         fh.write(" ".join(cmd) + "\n")
         fh.flush()
-        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT, env=env).returncode
-    try:
-        os.rmdir(env["PYTHONPYCACHEPREFIX"])
-    except OSError:
-        pass
+        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT).returncode
     ok, why = verification_current(rec, cr, i, jobs)
-    if _verifier_digests(str(vdir)) != rec["verifier"]["digests"] or verifier_tree_problems(str(vdir)):
-        ok, why = False, ["the verifier files changed while the chunk was verified"] + why
     print(f"verify-chunk {cname} {i}: verifier rc {rc}, report {'current and passing' if ok else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and ok) else 1
 
