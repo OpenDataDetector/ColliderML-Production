@@ -816,6 +816,21 @@ def _p5_population_checks(r, ref, cand, runs, run_size, release_events, g):
     return paired, conclusive
 
 
+def self_comparison(r, ref_version_dir, cand_version_dir, inputs: dict) -> None:
+    """Fail r when the two arms are the same reconstruction: one directory, a table read or hard-linked on both
+    sides, or a tracks table with the same bytes (inputs: path -> sha256 of the tables read)."""
+    if os.path.realpath(ref_version_dir) == os.path.realpath(cand_version_dir):
+        r.fail("reference and candidate are the same directory (self-comparison)")
+    side = lambda vd: {os.path.realpath(f): h for f, h in inputs.items() if f.startswith(str(vd).rstrip("/") + "/")}
+    ref, cand = side(ref_version_dir), side(cand_version_dir)
+    ids = lambda paths: {(st.st_dev, st.st_ino) for st in (os.stat(f) for f in paths if os.path.exists(f))}
+    if ids(ref) & ids(cand):
+        r.fail("a table is the same file on both sides (hard link; self-comparison)")
+    tracks = lambda d: {h for f, h in d.items() if Path(f).parent.name == "tracks"}
+    if tracks(ref) & tracks(cand) and os.path.realpath(ref_version_dir) != os.path.realpath(cand_version_dir):
+        r.fail(f"{len(tracks(ref) & tracks(cand))} tracks table(s) have the same bytes on both sides (self-comparison)")
+
+
 def tracking_bound(campaign, ref_version_dir, cand_version_dir, run_size, runs=None, release_events=None,
                    hash_inputs=False, workers=1, frozen_runs=None) -> Result:
     """Binding production tracking rule with the FROZEN sample and bootstrap (module docstring). The population is
@@ -851,6 +866,7 @@ def tracking_bound(campaign, ref_version_dir, cand_version_dir, run_size, runs=N
     r.info = {"gate_details_other": [d for d in g.details if d not in p5], "gate_info": g.info,
               "gate_expected": g.expected, "gate_examined": g.examined, "paired_events": len(paired),
               "n_conclusive_p5_bins": len(conclusive)}
+    self_comparison(r, ref_version_dir, cand_version_dir, inputs if hash_inputs else {})
     if hash_inputs:
         r.info["inputs"] = inputs
     return r
@@ -918,21 +934,7 @@ def release_check(campaign, ref_version_dir, cand_version_dir, run_size, release
     other = [d for d in g.details if d not in p5]
     d2 = [d for d in other if any(d.startswith(f"P6 {b}: fake change") for b in D2_FAKE_BINS[campaign])]
     r.expected = r.examined = 1
-    if os.path.realpath(ref_version_dir) == os.path.realpath(cand_version_dir):
-        r.fail("reference and candidate are the same directory (self-comparison)")
-    ref_real = {os.path.realpath(f) for f in inputs if f.startswith(str(ref_version_dir).rstrip("/") + "/")}
-    cand_real = {os.path.realpath(f) for f in inputs if f.startswith(str(cand_version_dir).rstrip("/") + "/")}
-    def _ids(paths):                     # a hard link has another realpath but the same device and inode
-        return {(st.st_dev, st.st_ino) for st in (os.stat(f) for f in paths if os.path.exists(f))}
-    if _ids(ref_real) & _ids(cand_real):
-        r.fail("a table is the same file on both sides (hard link; self-comparison)")
-    # a copied tracks table is the same reconstruction on both sides
-    def _track_sha(vd):
-        pre = str(vd).rstrip("/") + "/"
-        return {h for f, h in inputs.items() if f.startswith(pre) and Path(f).parent.name == "tracks"}
-    same_tracks = _track_sha(ref_version_dir) & _track_sha(cand_version_dir)
-    if same_tracks and os.path.realpath(ref_version_dir) != os.path.realpath(cand_version_dir):
-        r.fail(f"{len(same_tracks)} tracks table(s) have the same bytes on both sides (self-comparison)")
+    self_comparison(r, ref_version_dir, cand_version_dir, inputs)
     for x in cprobs:
         r.fail(x)
     paired, conclusive = _p5_population_checks(r, ref, cand, runs, run_size, release_events, g)

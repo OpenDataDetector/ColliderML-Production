@@ -423,7 +423,7 @@ def extra_cases(work, base, clean, rd, nev, chunk, prefix, objects, contract_dir
             return ev, []
         tm.per_event_counts, cv.read_native_arm = fake, no_read
         try:
-            return cv.tracking_bound(campaign, base, base, run_size, runs)
+            return cv.tracking_bound(campaign, base, Path(f"{base}_cand"), run_size, runs)   # two arms, no files read
         finally:
             tm.per_event_counts, cv.read_native_arm = orig, orig_read
     r = run_p5("full_pileup", True)

@@ -345,7 +345,7 @@ def provenance_required_error(config: dict) -> str | None:
 
 
 # promotion journal (Codex re-review finding 5): <attempt dir>/promotion.json
-PRODUCTION_ROOTS = ("/global/cfs/cdirs/m4958/data/ColliderML",)     # as scripts/production/v23_control.py
+PRODUCTION_ROOTS = ("/global/cfs/cdirs/m4958/data/ColliderML",)
 LAUNCH_RECORD_ENV = "COLLIDERML_LAUNCH_RECORD"
 LAUNCH_DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"
 

@@ -1071,7 +1071,7 @@ def _full_prod_rec(version_dir, **kw):
 
 
 def test_r8_c4_production_roots_need_a_production_authorization(tmp_path, monkeypatch):
-    root = vc.PRODUCTION_ROOTS[0]
+    root = vc.rp.PRODUCTION_ROOTS[0]
     staging = f"{root}/staging/simulation/full_pileup/ttbar/v23"
     assert vc.under_production_root(staging) and not vc.under_production_root(str(tmp_path))
     assert not vc.under_production_root(root + "_other/x")
@@ -1116,7 +1116,7 @@ def test_r8_c4_freeze_without_authorization_refuses_the_production_spec(tmp_path
 
 def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, tmp_path, monkeypatch, capsys):
     rec, cr, v = mini
-    monkeypatch.setattr(vc, "PRODUCTION_ROOTS", (str(tmp_path),))
+    monkeypatch.setattr(vc.rp, "PRODUCTION_ROOTS", (str(tmp_path),))
     monkeypatch.setattr(vc, "check", lambda *a, **k: [])
     monkeypatch.setattr(vc, "unit_dispatch_problems", lambda *a, **k: [])
     rec.update({"schema": vc.SCHEMA, "mode": "rehearsal", "budget": {"ledger": str(tmp_path / "ledger.jsonl")}})

@@ -101,8 +101,7 @@ def canonical(d) -> bytes:
     return json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()
 
 
-def record_digest(rec: dict) -> str:
-    return hashlib.sha256(canonical({k: v for k, v in rec.items() if k != "digest"})).hexdigest()
+record_digest = rp.launch_record_digest
 
 
 def read_once(path) -> tuple[bytes, str]:
@@ -305,19 +304,11 @@ def _truth_base(cs: dict, require_protected: bool) -> tuple[dict | None, list[st
 # under one of them is a PRODUCTION record: freeze needs the lead's authorization with purpose "production" (purpose
 # "dry_run" runs every check and writes nothing), refuses the rehearsal relaxations, and check (so dispatch, the
 # worker unit-check, verify-chunk, preflight and the finalizer) refuses a record for these roots that is not one.
-PRODUCTION_ROOTS = ("/global/cfs/cdirs/m4958/data/ColliderML",)
+under_production_root = rp.under_production_root      # rp.PRODUCTION_ROOTS: the staging and publication root
 AUTH_PURPOSES = ("production", "dry_run")
 # spec keys that only a rehearsal may set (a subset of units, unprotected parents, no P5 gates, reused SHAs)
 REHEARSAL_ONLY = ("unit_ranges", "require_protected_parents", "require_tracking_bound", "require_tracking_release",
                   "accepted_shas")
-
-
-def under_production_root(path) -> bool:
-    for p in {os.path.abspath(str(path)), os.path.realpath(str(path))}:
-        for root in PRODUCTION_ROOTS:
-            if p == root or p.startswith(root.rstrip("/") + "/"):
-                return True
-    return False
 
 
 def repo_path(p) -> Path:
@@ -362,7 +353,7 @@ def rehearsal_relaxations(spec: dict) -> list[str]:
 def campaign_destinations(cr: dict) -> list[str]:
     """Every directory a campaign's stages, verification and release steps write into."""
     v = Path(cr.get("version_dir", ""))
-    out = [str(v)] + [str(v / x) for x in ("runs", "parquet", "provenance", ".attempts", "logs")]
+    out = [str(v)] + [str(v / x) for x in ("runs", "parquet", "provenance", ".attempts", "logs", "geometry")]
     out.append(str(cr.get("verification_dir") or v / "verification"))
     return out
 
@@ -1170,7 +1161,7 @@ _PROD_CACHE: dict = {}
 
 
 def _is_production_cached(rec: dict) -> bool:
-    key = (rec.get("digest"), PRODUCTION_ROOTS)
+    key = (rec.get("digest"), rp.PRODUCTION_ROOTS)
     if rec.get("digest") is None:
         return is_production_record(rec)
     if key not in _PROD_CACHE:
@@ -1316,7 +1307,7 @@ def upstream_problems(rec: dict, cr: dict, stage: str, unit: int, jobs, cache: d
                         probs.append(f"digitization run {unit}: {why}")
         return probs
     # packaging: every contributing run, both upstream stages, the parents, the carried truth
-    need_rt = bool(RECO_TABLE_OBJECTS & set(cr["objects"]))
+    need_rt = bool(RECO_TABLE_OBJECTS & set(cr["objects"])) or any(produced_truth(cr).values())
     for c in contributors(unit, cr["chunk_size"], cr["release_events"], cr["run_size"]):
         r = c["run"]
         for up in ["digitization"] + (["reco_tables"] if need_rt else []):
@@ -1961,6 +1952,10 @@ def verification_current(rec: dict, cr: dict, i: int, jobs=None) -> tuple[bool, 
     probs = verification_report_problems(rec, cr, i, doc, produced)
     if not sf.exists() or (doc.get("meta") or {}).get("summary_sha256") != sha256_file(sf):
         probs.append("summary missing or changed since the report")
+    g = (st["rec"].get("container_record") or {}).get("geometry")
+    ts = [r for r in doc.get("results") or [] if isinstance(r, dict) and r.get("check") == "tracker_surfaces"]
+    if g and (len(ts) != 1 or (ts[0].get("info") or {}).get("sha256") != g["sha256"]):
+        probs.append("the geometry table verified is not the one chunk 0 wrote")
     return not probs, probs
 
 
@@ -1987,7 +1982,7 @@ def unit_dispatch_problems(rec: dict, cr: dict, stage: str, u: int, jobs, cache:
     upstage = {"pandora_reco": "digitization", "reco_tables": "pandora_reco"}.get(stage)
     ups = [(upstage, u)] if upstage else []
     if stage == "package_parquet":
-        need_rt = bool(RECO_TABLE_OBJECTS & set(cr["objects"]))
+        need_rt = bool(RECO_TABLE_OBJECTS & set(cr["objects"])) or any(produced_truth(cr).values())
         ups = [(s_, c["run"]) for c in contributors(u, cr["chunk_size"], cr["release_events"], cr["run_size"])
                for s_ in (["digitization"] + (["reco_tables"] if need_rt else []))]
     for s_, r in ups:
@@ -2131,7 +2126,7 @@ def _ext_z_crit(alpha: float, blocks: int, tests: int) -> float:
     return NormalDist().inv_cdf(1.0 - float(alpha) / (2.0 * max(1, int(blocks)) * max(1, int(tests))))
 
 
-def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool, a: int) -> list[str]:
+def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool, a: int, b: int) -> list[str]:
     """r9 H11 for block reports: frozen family (alpha, blocks, tests, z_crit), every listed test row agrees with the
     pass rule, every test listed, and a Release 1 family left out only for a block beyond the Release 1 tables."""
     probs = []
@@ -2145,12 +2140,19 @@ def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool,
         if not isinstance(th.get("z_crit"), float) or abs(th["z_crit"] - zc) > 1e-9:
             probs.append(f"block {k}: {r['check']} z_crit {th.get('z_crit')} is not {zc:.6f}")
         if is_ref:
+            if not isinstance(info.get("reference"), list) or len(info["reference"]) != nt or not info.get("populated"):
+                probs.append(f"block {k}: the reference table does not list its {nt} tests with one populated")
             continue
         rows = info.get("tests") if isinstance(info.get("tests"), list) else []
         tested = [x for x in rows if x.get("status") in ("pass", "fail")]
         no_r1 = r["check"] == "extension_release1" and info.get("no_release1_tables") is True
-        if no_r1 and ea.get("release1") and a < ea["release1"]["events"]:
-            probs.append(f"block {k}: has Release 1 tables, the report says otherwise")
+        if no_r1 and (ea.get("release1") and a < ea["release1"]["events"] or r.get("expected") != 0 or tested):
+            probs.append(f"block {k}: has Release 1 tables, or tests them, though the report says it has none")
+        elif r["check"] == "extension_release1" and ea.get("release1"):
+            rl = ea["release1"]
+            n_r1 = max(0, min(b + 1, rl["events"]) - a) - sum(a <= e <= b for e in rl.get("missing_events") or [])
+            if info.get("events_with_release1") != n_r1:
+                probs.append(f"block {k}: {info.get('events_with_release1')} events paired with Release 1, expected {n_r1}")
         elif len(tested) != r.get("expected") and not no_r1:
             probs.append(f"block {k}: {r['check']} counts {r.get('expected')} tests, lists {len(tested)}")
         if any((x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and abs(x["z"]) <= zc) for x in tested):
@@ -2200,7 +2202,9 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
                      (f"settings ({EXT_KEY})", meta.get("settings") == want_set and meta.get("release1") == ea.get("release1"))):
         if not ok:
             probs.append(f"block {k}: the report's {what} is not the frozen one")
-    probs += _ext_family_problems(k, results, ea, nb, is_ref, a)
+    if results[0].get("expected") != b - a + 1:
+        probs.append(f"block {k}: the events check did not cover the block's {b - a + 1} events")
+    probs += _ext_family_problems(k, results, ea, nb, is_ref, a, b)
     # shards read = the produced shards of the block's chunks, with the bytes of the accepted chunk manifests
     jobs = live_jobs() if jobs is None else jobs
     want, nover = {}, []
@@ -2645,7 +2649,8 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
         if (d.get("meta") or {}).get("verifier_sha256") != rec["verifier"]["digests"]:
             probs.append("release-wide reductions ran another verifier")
         res_ = [r for r in d.get("results") or [] if isinstance(r, dict)]
-        if sorted(r.get("check") for r in res_) != sorted(REDUCE_RESULTS) or \
+        if sorted(r.get("check") for r in res_) != sorted(REDUCE_RESULTS) or next(r for r in res_ if r.get("check") == "release_complete").get(
+                    "thresholds") != {"chunks": len(chunks), "events": cr["release_events"]} or \
                 [r.get("thresholds", {}).get("mu") for r in res_ if r.get("check") == "pileup"] != [PILEUP_MU[cname]]:
             probs.append(f"release-wide reductions are not {REDUCE_RESULTS} with pileup at mu {PILEUP_MU[cname]}")
         ver["release_reductions"] = red_sha

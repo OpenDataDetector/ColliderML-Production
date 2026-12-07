@@ -103,7 +103,6 @@ class Campaign:
         import cli_utils
         mp = self.mp
         mp.setattr(vc, "REPO", self.repo)
-        mp.setattr(vc, "PRODUCTION_ROOTS", (str(self.data),))
         mp.setattr(rp, "PRODUCTION_ROOTS", (str(self.data),))
         mp.setattr(vc, "SMALL_PARENT_BYTES", 0)        # every parent counts as too large to hash inside freeze
         mp.setattr(vc, "_effective_config", lambda p: yaml.safe_load(Path(p).read_text()))

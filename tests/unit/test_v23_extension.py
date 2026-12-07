@@ -398,7 +398,7 @@ def test_block_reports_bind_to_the_record_the_shards_and_the_reference(tmp_path,
     assert any("contradicts its counts" in x for x in with_doc(flip))
     assert any("z_crit" in x for x in with_doc(lambda d: d["results"][1]["thresholds"].update(z_crit=1e9)))
     assert any("thresholds" in x for x in with_doc(lambda d: d["results"][1]["thresholds"].update(blocks_tested=1)))
-    assert any("do not list every test" in x or "counts" in x for x in with_doc(lambda d: d["results"][2]["info"]["tests"].pop()))
+    assert any("not the reference block's" in x or "counts" in x for x in with_doc(lambda d: d["results"][2]["info"]["tests"].pop()))
     assert any("are not" in x for x in with_doc(lambda d: d["results"].pop()))
     assert any("has Release 1 tables" in x for x in with_doc(lambda d: d["results"][2]["info"].update(no_release1_tables=True)))
 

@@ -579,7 +579,7 @@ def _surface_key(vol, lay, surf):
 
 
 def _release1_code(vol):
-    lut = np.full(256, 255, dtype=np.int64)
+    lut = np.full(256, -1, dtype=np.int64)        # a volume outside the tracker matches no code
     lut[list(TRACKER_DETECTOR_RELEASE1)] = list(TRACKER_DETECTOR_RELEASE1.values())
     return lut[vol]
 
@@ -597,12 +597,14 @@ def tracker_surfaces(version_dir, prefix, contract_dir, cand=None) -> Result:
         r.fail(f"{f} missing")
         return r
     cdoc = json.loads((Path(contract_dir) / "tracker_surfaces.json").read_text())
-    s = pq.read_schema(f)
+    raw = f.read_bytes()                            # one read: the bytes checked are the bytes hashed
+    r.info["sha256"] = hashlib.sha256(raw).hexdigest()
+    t = pq.read_table(pa.BufferReader(raw))
+    s = t.schema
     if [(x.name, str(x.type), x.nullable) for x in s] != [(c["name"], c["type"], c["nullable"]) for c in cdoc["fields"]]:
         r.fail(f"{f.name}: fields differ from the contract")
         return r
     footer_problem(r, f.name, s, cdoc, "geometry/tracker_surfaces")
-    t = read(f)
     col = lambda c: t.column(c).to_numpy()
     r.expected += t.num_rows
     r.examined += t.num_rows
@@ -678,7 +680,7 @@ def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result
                     why.setdefault(int(i), text)
 
             det = _flat(t, "detector").astype(np.int64)
-            flag((_release1_code(_flat(t, "volume_id")) != det) | (det == 255), "detector is not the Release 1 code of volume_id")
+            flag(_release1_code(_flat(t, "volume_id")) != det, "detector is not the Release 1 code of volume_id")
             if obj == "tracker_simhits":
                 hi = _flat(t, "hit_index").astype(np.int64)
                 pid = t.column("particle_id").combine_chunks().flatten()
