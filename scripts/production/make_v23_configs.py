@@ -146,17 +146,16 @@ def sub_once(pattern, repl, text, name):
     return new
 
 
-# Tracking and packaging image (Daniel, 2026-12-06): sw:pr-8 (pinned by digest) + VertexTrackLinkWriter + the ACTS
-# EDM4hep plugin rebuilt with the covariance order fix (D13b: the track covariance is written in the EDM4hep parameter
-# order, so Pandora's sigma(p)/p cut reads var(omega); testbed/v23_plan/r10/actscov/RECORD.md), published as
-# ghcr.io/opendatadetector/colliderml-sim:20261207 (manifest digest
-# sha256:7ea07c4a72febc9dd76002020746539b4e65c571ac7db9e5b4f17f422396f37a, image id aff2ef2c..., recipe image/colliderml-sim/).
-# Tracking outputs equal the pilot image's (localhost/colliderml/sw:pr-8-vtxlinks-20261121b, id e2df4e39...) except
-# the covariance slots in sim_with_tracks.root. Built with plain podman so that it carries no podman-hpc ENV or
-# annotation. The archive is a save of the built image (same id); the launch record binds the full image id and the
-# registry digest.
-SIM_IMAGE = "ghcr.io/opendatadetector/colliderml-sim:20261207"
-SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/colliderml_sim_20261207.tar"
+# Tracking and packaging image (Daniel, 2026-12-06): built by the CI of OpenDataDetector/sw from PR 9 (on top of PR 8,
+# the sw:pr-8 base of the pilot). Its acts package carries two patches: the EDM4hep covariance order fix (D13b: the
+# track covariance is written in the EDM4hep parameter order, so Pandora's sigma(p)/p cut reads var(omega);
+# testbed/v23_plan/r10/actscov/RECORD.md) and VertexTrackLinkWriter (module colliderml_vertex_links, source in
+# image/vertex_track_links/). x86_64 manifest digest sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868, image id 6187af94...
+# The tag pr-9 can move (new commits, the aarch64 build): the launch record binds the full image id and the digest.
+# Tracking outputs equal those of colliderml-sim:20261207 (testbed/v23_plan/r10/swimage/RECORD.md).
+# The archive is a save of the pulled image (same id).
+SIM_IMAGE = "ghcr.io/opendatadetector/sw:pr-9"
+SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207.tar"
 # Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
 # ghcr.io/opendatadetector/colliderml-reco:20261127 (manifest digest
 # sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9, image id a61ba905..., ECAL gap
@@ -183,10 +182,10 @@ def build(src, dst, kind, base):
         t = sub_once(r'^(\s*)container: "localhost/colliderml/reco:20261106"$', lambda m: f'{m.group(1)}container: "{PANDORA_IMAGE}"', t, dst)
         t = sub_once(r'^\s*container_tarball: ".*colliderml_reco_20261106.tar"\n', '', t, dst)   # no archive of this build
         # Daniel 2026-12-06 (D13a): enable the Pandora track cut sigma(p)/p < 0.15. Valid only with the sim image that
-        # writes the EDM4hep covariance in EDM4hep order (colliderml-sim:20261207); with the earlier image the cut
+        # writes the EDM4hep covariance in EDM4hep order (sw:pr-9); with the earlier image the cut
         # reads var(phi). Study: testbed/v23_plan/r10/trackcut/REPORT.md; fix and checks: r10/actscov/RECORD.md.
         t = sub_once(r"^max_track_sigma_pop: 999 .*$", "max_track_sigma_pop: 0.15      # sigma(p)/p < 0.15 (Daniel 2026-12-06, D13a; testbed/v23_plan/r10/trackcut/REPORT.md).\n"
-                     "                               # Needs the EDM4hep-order covariance of colliderml-sim:20261207 (r10/actscov/RECORD.md)", t, dst)
+                     "                               # Needs the EDM4hep-order covariance of sw:pr-9 (r10/actscov, r10/swimage)", t, dst)
         if re.search(r"^reset_randgauss_per_event:", t, re.M):
             sys.exit(f"{dst}: reset_randgauss_per_event already present")
         t = t.rstrip("\n") + (

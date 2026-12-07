@@ -26,7 +26,7 @@ no env knobs needed. Config keys (yaml):
   pandora_settings        settings XML (default: PandoraSettingsCLD.xml for ActsTracks,
                           ODDreconstruction.py default Minimal for EmptyTracks)
   max_track_sigma_pop     track-quality cut sigma(p)/p on sqrt(cov(omega, omega))/|omega| of the
-                          first track state (default 999 = off). Images before colliderml-sim:20261207
+                          first track state (default 999 = off). Images before sw:pr-9
                           write the covariance in ACTS order, so the cut reads var(phi) there: keep
                           999 for those (testbed/v23_plan/r10/trackcut, r10/actscov). v23: 0.15
   input_name              input file name in the run dir (default: sim_with_tracks.root

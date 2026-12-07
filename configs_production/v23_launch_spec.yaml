@@ -26,7 +26,7 @@ rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTI
   full_pileup: {digitization: 0.0248, pandora_reco: 0.0350, reco_tables: 0.0118, package_parquet: 0.0100, verify: 0.0300}
   hard_scatter: {digitization: 0.0312, pandora_reco: 0.0154, reco_tables: 0.0152, package_parquet: 0.0046, verify: 0.0150}
 required_image_ids:            # freeze refuses an image tag that resolves to another id
-  ghcr.io/opendatadetector/colliderml-sim:20261207: aff2ef2cac47aa0d31e903c7ac256fa534ed49b1207ea197852538ee2acfe104
+  ghcr.io/opendatadetector/sw:pr-9: 6187af94c646eb66870a7f624be0df0300b998137d38494554f2b6e1e20d292a
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
   ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
 require_tracking_bound: true   # release inventory and the finalizer need the P5 result over the frozen sample
@@ -38,7 +38,7 @@ required_seed_settings:        # per campaign (Daniel 2026-11-29, PRODUCTION_PLA
   hard_scatter: {seeding_bfield_tesla: 3.0, seed_min_pt_gev: 0.65, seed_sigma_scattering: 7.5, num_seeds_per_spm: 40, seeding_require_detector_match: true}
 required_pandora_settings:     # Daniel 2026-11-29: per-event reset of the CLHEP RandGauss cache in DDCaloDigi; 2026-12-06 (D13a):
                                # track cut sigma(p)/p < 0.15 (r10/trackcut/REPORT.md; needs the EDM4hep-order covariance of
-                               # colliderml-sim:20261207, r10/actscov). Freeze refuses other values, every accepted Pandora
+                               # sw:pr-9, r10/actscov, r10/swimage). Freeze refuses other values, every accepted Pandora
                                # run must report both in pandora_slices.json (k4run environment)
   full_pileup: {reset_randgauss_per_event: true, max_track_sigma_pop: 0.15}
   hard_scatter: {reset_randgauss_per_event: true, max_track_sigma_pop: 0.15}
@@ -56,9 +56,9 @@ approved_resources:            # sha256 of the Pandora settings and photon likel
   pandora_settings: 87c1f0ae82069b4233e0e1be66f1b4eac1491e307679cfdd65871b9a5ae46a2f
   photon_likelihood: 40114152283839ddd8156c47b3c04fdfcd84cbe1e500b48e5f3da33b423e3cbc
 registry_digests:              # reco pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md),
-                               # sim pushed 2026-12-06 with the EDM4hep covariance order fix (image/colliderml-sim/,
-                               # testbed/v23_plan/r10/actscov/RECORD.md)
-  ghcr.io/opendatadetector/colliderml-sim:20261207: "sha256:7ea07c4a72febc9dd76002020746539b4e65c571ac7db9e5b4f17f422396f37a"
+                               # sim: x86_64 image built by the sw CI from OpenDataDetector/sw PR 9, the pilot's sw:pr-8 plus
+                               # the EDM4hep covariance order fix and the vertex-track link writer (testbed/v23_plan/r10/swimage)
+  ghcr.io/opendatadetector/sw:pr-9: "sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868"
   ghcr.io/opendatadetector/colliderml-reco:20261127: "sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
 campaigns:
   full_pileup:
