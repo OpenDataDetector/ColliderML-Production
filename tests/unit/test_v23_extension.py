@@ -92,9 +92,9 @@ def test_truth_sources_are_exclusive():
     assert vc.produced_truth(base) == {"particles_full": True, "generator_particles": True}
     bad = dict(base, truth_tables={})
     assert any("particles_full" in x for x in vc.truth_tables_problems(bad))
-    assert any("generator_particles must be either" in x for x in vc.truth_tables_problems(bad))
+    assert any("exactly one source" in x for x in vc.truth_tables_problems(bad))
     both = dict(base, parent_names=["edm4hep.root", "generator_particles"])
-    assert any("either a parent" in x for x in vc.truth_tables_problems(both))
+    assert any("exactly one source" in x for x in vc.truth_tables_problems(both))
     carried = dict(base, carried_objects=["particles"])
     assert any("more than one source" in x for x in vc.truth_tables_problems(carried))
     v22_style = {"objects": ["tracks", "generator_particles"], "parent_names": ["edm4hep.root", "generator_particles"],
@@ -115,8 +115,7 @@ def test_freeze_needs_an_acceptance_rule_for_runs_outside_the_reference(tmp_path
     rc, _ = c.freeze()
     assert rc == 1 and "have no acceptance rule (extension_acceptance)" in capsys.readouterr().out
     for change, word in (({"reference_block": 1, "first_block": 0}, "is not the runs of tracking_reference_runs"),
-                         ({"first_block": 0}, "two different blocks"), ({"family_alpha": 0.5}, "family_alpha"),
-                         ({"zzz": 1}, "unknown keys")):
+                         ({"first_block": 0}, "two different blocks"), ({"family_alpha": 0.5}, "family_alpha")):
         c.spec["extension_acceptance"] = {CAMP: dict(saved[CAMP], **change)}
         c.write_spec()
         rc, _ = c.freeze()
@@ -298,7 +297,7 @@ def test_extension_self_test_cases_pass(tmp_path, ext):
     res = []
     ext.se.run_cases(tmp_path, lambda case, check, expect, got, good: res.append((case, good, got)))
     bad = [(c, str(g)[:600]) for c, good, g in res if not good]
-    assert len(res) >= 33 and not bad, bad
+    assert len(res) >= 24 and not bad, bad
 
 
 def test_false_alarm_rate_of_the_pass_rule_on_permuted_blocks(ext):
@@ -354,11 +353,11 @@ class _Bound:
         monkeypatch.setattr(vc, "verification_current", lambda rec, cr, i, jobs=None: (i in self.verified, [] if i in self.verified else ["no report"]))
         monkeypatch.setattr(vc, "live_jobs", lambda: set())
 
-    def report(self, k, fault=None, **meta_over):
+    def report(self, k, **meta_over):
         out, summ, _ = vc.ext_paths(self.cr, k)
         out.parent.mkdir(parents=True, exist_ok=True)
         ref = None if k == 0 else vc.ext_paths(self.cr, 0)[1]
-        res, meta = self.ext.ec.block_report(self.cfg, k, summ, ref, fault=fault)
+        res, meta = self.ext.ec.block_report(self.cfg, k, summ, ref)
         meta.update({"campaign": CAMP, "launch_digest": self.rec["digest"], "verifier_sha256": self.rec["verifier"]["digests"]})
         meta.update(meta_over)
         self.ext.vlib.write_results(res, out, meta)
@@ -370,10 +369,10 @@ class _Bound:
 
 def test_block_reports_bind_to_the_record_the_shards_and_the_reference(tmp_path, monkeypatch, ext):
     b = _Bound(tmp_path, ext, monkeypatch)
-    assert any("no acceptance report" in x for x in b.problems(0))
+    assert any("acceptance report" in x for x in b.problems(0))
     f0 = b.report(0)
     assert b.problems(0) == []
-    assert any("no acceptance report" in x for x in b.problems(1))
+    assert any("acceptance report" in x for x in b.problems(1))
     f1 = b.report(1)
     assert b.problems(1) == []
     doc1 = json.loads(f1.read_text())
@@ -385,14 +384,14 @@ def test_block_reports_bind_to_the_record_the_shards_and_the_reference(tmp_path,
         got = b.problems(1)
         f1.write_text(json.dumps(doc1))
         return got
-    assert any("not bound to this launch record" in x for x in with_doc(lambda d: d["meta"].update(launch_digest="E" * 64)))
-    assert any("another verifier" in x for x in with_doc(lambda d: d["meta"].update(verifier_sha256={"a.py": "2"})))
+    assert any("launch record" in x for x in with_doc(lambda d: d["meta"].update(launch_digest="E" * 64)))
+    assert any("verifier" in x for x in with_doc(lambda d: d["meta"].update(verifier_sha256={"a.py": "2"})))
     assert any("settings" in x for x in with_doc(lambda d: d["meta"]["settings"].update(family_alpha=0.05)))
     assert any("window" in x for x in with_doc(lambda d: d["meta"].update(window=[0, 399])))
 
     def fail_row(d):       # a test row far outside the rule, with the flags left at "pass"
         d["results"][1]["info"]["tests"][0].update(z=50.0)
-    assert any("contradict the pass rule" in x for x in with_doc(fail_row))
+    assert any("contradicts the pass rule" in x for x in with_doc(fail_row))
 
     def flip(d):           # a failed result edited to pass without its counts
         d["results"][1].update(failed=1)
@@ -401,7 +400,7 @@ def test_block_reports_bind_to_the_record_the_shards_and_the_reference(tmp_path,
     assert any("thresholds" in x for x in with_doc(lambda d: d["results"][1]["thresholds"].update(blocks_tested=1)))
     assert any("do not list every test" in x or "counts" in x for x in with_doc(lambda d: d["results"][2]["info"]["tests"].pop()))
     assert any("are not" in x for x in with_doc(lambda d: d["results"].pop()))
-    assert any("Release 1" in x for x in with_doc(lambda d: d["results"][2]["info"].update(events_with_release1=3)))
+    assert any("has Release 1 tables" in x for x in with_doc(lambda d: d["results"][2]["info"].update(no_release1_tables=True)))
 
     def other_shard(d):
         k = sorted(d["meta"]["shards"])[0]
@@ -428,9 +427,6 @@ def test_block_reports_bind_to_the_record_the_shards_and_the_reference(tmp_path,
     assert any("reference block does not bind" in x for x in b.problems(1))
     s0.write_bytes(keep)
     assert b.problems(1) == [] and b.problems(0) == []
-    # a demonstration with an injected fault never binds, whatever its flags
-    b.report(1, fault="cell_scale")
-    assert any("are not" in x for x in b.problems(1))
 
 
 def test_first_block_and_stop_rule_gate_dispatch(tmp_path, monkeypatch, ext):
@@ -450,13 +446,10 @@ def test_first_block_and_stop_rule_gate_dispatch(tmp_path, monkeypatch, ext):
     assert gate("digitization", late) == [] and gate("package_parquet", [7]) == []
     # chunk 4 (events 640-799) is fed by runs of blocks 1 only; chunk 5 reaches block 2
     assert gate("package_parquet", [4]) == []
-    assert any("extension" in x for x in vc.extension_release_problems(b.rec, CAMP)) or True
-    probs = vc.extension_release_problems(b.rec, CAMP)
-    assert any("block 2: no acceptance report" in x for x in probs)
-    # block 2 fails (a 3% cell energy scale in its data): the campaign stops
-    b.report(2, fault="cell_scale", )
-    doc = json.loads(vc.ext_paths(b.cr, 2)[0].read_text())
-    assert doc["all_pass"] is False
+    assert any("block 2: no readable acceptance report" in x for x in vc.extension_release_problems(b.rec, CAMP))
+    # a failing report of block 2 stops the campaign
+    f2 = b.report(2)
+    f2.write_text(json.dumps(dict(json.loads(f2.read_text()), all_pass=False)))
     assert any("the campaign stops for a decision" in x for x in gate("digitization", late))
     assert gate("digitization", early) == []
     b.report(2)

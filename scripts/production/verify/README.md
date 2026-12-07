@@ -64,11 +64,6 @@ and check `tracker_surfaces` for the version's geometry table (`geometry/tracker
 unique surface key, Release 1 detector code, orthonormal right-handed frame, positive thickness, pitch and cell
 counts, every surface of the chunk's tracker hits and simhits present, no cluster larger than its surface. It runs
 with chunk 0. Self-test: 219 cases pass; 23 digested verifier files.
-r10 extension (2026-12-06, Daniel's decision 6): `extension_checks.py`, `selftest_extension.py` and the
-`extension-block` subcommand of `chunk_verify.py`. PU0 v23 releases 1,000 runs, of which runs 0-7 are paired with v22
-(P4-P7). The other runs are accepted block by block (8 runs, 10,240 events): `v23_control.py extension-block <record>
---campaign hard_scatter --block k` runs the frozen verifier and binds the report (launch digest, verifier digests,
-the accepted chunk manifests' shard bytes, the Release 1 tables of the reference manifest, the reference block's
-summary). Block 0 (runs 0-7) is the reference; block 1 must be accepted before a later run is dispatched; a failing
-block stops dispatch. Events 1,000,000 and above have no Release 1 tables: those blocks are accepted by the
-population tests alone, and the report says so.
+r10 extension (decision 6): `extension_checks.py`, `selftest_extension.py`, `chunk_verify.py extension-block`.
+PU0 runs outside runs 0-7 are accepted in blocks of 8 runs against block 0 and Release 1 tracking (population tests
+only from event 1,000,000, where Release 1 ends); the controller binds each block report.

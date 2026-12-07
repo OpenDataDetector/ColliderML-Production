@@ -27,13 +27,10 @@ Stage config keys (all optional):
   sim_input_file   absolute path override for the ddsim file
   calo_input_name  default: reco_edm4hep.root if present, else edm4hep_digitized.root
   events           max events to convert (-1 = all)
-  truth_tables     optional mapping (v23 PU0, Daniel 2026-12-06: runs without a v21/v22 parent). When present the
-                   stage also writes the run's truth tables from the Geant4 file with convert_particles_full.py:
-                     particles_full: true            -> <run>/particles_full/ (every MCParticle; perigee and
-                                                        vertex_primary from the run's ACTS particles, particles.root)
-                     generator_particles: hard_scatter | all | off -> <run>/generator_particles/
-                     native_particles: particles     (the ACTS-native particle table of the run)
-                   Both tables must hold exactly the events of the reco tables.
+  truth_tables     v23 PU0: also write the run's truth tables with convert_particles_full.py, holding exactly the
+                   events of the reco tables: {particles_full: true -> <run>/particles_full/ (perigee and
+                   vertex_primary from the ACTS particles and particles.root), generator_particles: hard_scatter |
+                   all | off -> <run>/generator_particles/, native_particles: the ACTS particle table (particles)}
 
 Event numbering (the pilot of 2026-09-22 caught this): multithreaded stages write
 events in completion order. ddsim already stores its events shuffled relative to
@@ -309,34 +306,18 @@ def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path
     return written
 
 
-TRUTH_KEYS = {"particles_full", "generator_particles", "native_particles"}
-
-
 def truth_tables(run_dir: Path, args: argparse.Namespace, truth: dict, n_expected: int | None) -> dict[str, tuple[Path, int]]:
-    """The run's truth tables (v23 PU0): particles_full and/or generator_particles, written by
-    convert_particles_full.convert_run from <run>/<sim_input_name> and the run's ACTS particle outputs. The
-    settings are explicit (no default object): an unknown key, or a mapping that asks for nothing, is an error."""
+    """The run's truth tables from <run>/<sim_input_name> and the run's ACTS particle outputs."""
     import convert_particles_full as cpf
-    if not isinstance(truth, dict) or set(truth) - TRUTH_KEYS:
-        raise ValueError(f"truth_tables: expected a mapping with keys {sorted(TRUTH_KEYS)}, got {truth!r}")
-    full = truth.get("particles_full", False)
-    gen = truth.get("generator_particles", "off")
-    if not isinstance(full, bool) or gen not in ("off", "all", "hard_scatter"):
-        raise ValueError(f"truth_tables: particles_full must be true/false and generator_particles one of "
-                         f"off, all, hard_scatter; got {truth!r}")
-    if not full and gen == "off":
-        raise ValueError("truth_tables: nothing to write (particles_full false and generator_particles off)")
-    if args.sim_input_file:
-        raise ValueError("truth_tables reads <run>/<sim_input_name>; sim_input_file is not supported with it")
-    ns = argparse.Namespace(events=int(args.events), sim_input_name=args.sim_input_name,
-                            native_particles=truth.get("native_particles") or "particles",
-                            parent_particles_dir=None, run_size=None, generator_particles=gen,
-                            particles_full_table=full)
-    if full and not sorted((run_dir / ns.native_particles).glob("*.parquet")):
+    full, gen = truth.get("particles_full") is True, truth.get("generator_particles", "off")
+    if gen not in ("off", "all", "hard_scatter") or not (full or gen != "off"):
+        raise ValueError(f"truth_tables: nothing or an unknown generator scope requested: {truth!r}")
+    native = truth.get("native_particles") or "particles"
+    if full and not (sorted((run_dir / native).glob("*.parquet")) and (run_dir / "particles.root").exists()):
         # convert_particles_full would write NaN perigees and vertex_primary 0 for every particle
-        raise RuntimeError(f"truth_tables: no ACTS particle table in {run_dir / ns.native_particles}")
-    if full and not (run_dir / "particles.root").exists():
-        raise RuntimeError(f"truth_tables: {run_dir / 'particles.root'} missing (perigee_d0, perigee_z0)")
+        raise RuntimeError(f"truth_tables: no ACTS particle table in {run_dir / native} or no particles.root")
+    ns = argparse.Namespace(events=int(args.events), sim_input_name=args.sim_input_name, native_particles=native,
+                            parent_particles_dir=None, run_size=None, generator_particles=gen, particles_full_table=full)
     _, n = cpf.convert_run(run_dir, ns)
     out = {}
     for obj, on in ((cpf.OBJ, full), (cpf.GEN, gen != "off")):
