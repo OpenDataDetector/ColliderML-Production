@@ -15,7 +15,7 @@
    "type": "list<element: uint8>",
    "nullable": true,
    "unit": "",
-   "note": "9 ECAL neg endcap, 10 ECAL barrel, 11 ECAL pos endcap, 12 HCAL neg endcap, 13 HCAL barrel, 14 HCAL pos endcap"
+   "note": ""
   },
   {
    "name": "cell_id",
@@ -71,7 +71,7 @@
    "type": "list<element: list<element: float>>",
    "nullable": true,
    "unit": "GeV",
-   "note": "Geant4 deposit per contributing particle, GeV (not MeV)"
+   "note": ""
   }
  ]
 }

@@ -16,14 +16,7 @@ always produced:
                                                 /reco/calo_clusters/   (Release 2, from reco_tables)
                                                 /reco/pfos/            (Release 2, from reco_tables)
         <campaign>.<dataset>.<version>.<group>.<object>.events<START>-<END>.parquet
-    (START and END are zero-padded to the config key event_digits, default 7: events0000000-0000999;
-     event_digits: 0 writes the unpadded names of v22 and earlier)
-
-v23 table fixes (Daniel 2026-12-06, utils/tracker_tables.py), each behind a config key:
-``tracker_detector_codes`` (Release 1 detector code per tracker volume), ``fill_hit_index`` (tracker_simhits
-hit_index), ``schema_version`` (footer keys schema_version, table, column_notes, dropped_columns),
-``event_digits`` and ``tracker_surfaces`` (the version's geometry table, utils/tracker_geometry.py, written
-once with the chunk that holds event 0, from run 0's tracker_surfaces.csv).
+    (START and END zero-padded to 7 digits: events0000000-0000999)
 
 Two conventions are inherited from convert_all.py deliberately, so the native
 path and the legacy path produce interchangeable datasets:
@@ -620,9 +613,7 @@ def package_chunk(
     vertex_truth_dir: Path | None = None,
     strict_joins: bool = False,
     truth_base_dir: Path | None = None,
-    event_digits: int = tt.DEFAULT_EVENT_DIGITS,
     schema_version: str | None = None,
-    tracker_detector_codes: bool = False,
     fill_hit_index: bool = False,
     tracker_surfaces: bool = False,
 ) -> None:
@@ -636,12 +627,9 @@ def package_chunk(
     ``strict_joins`` makes the covariance join fail instead of packaging the table without
     it (as a chunk manifest does), and requires one row per event.
 
-    ``event_digits`` zero-pads the event range of the shard names; ``schema_version`` writes the footer keys
-    schema_version, table and column_notes; ``tracker_detector_codes`` sets `detector` of tracker_hits and
-    tracker_simhits to the Release 1 code of the hit's volume; ``fill_hit_index`` numbers the simhits of each
-    particle by true_time (utils/tracker_tables.py); ``tracker_surfaces`` writes the version's geometry table
-    <version>/geometry/tracker_surfaces/ from run 0's tracker_surfaces.csv when the chunk holds event 0, and
-    needs schema_version (utils/tracker_geometry.py)."""
+    ``schema_version`` writes the footer keys (utils/tracker_tables.py); ``fill_hit_index`` numbers the simhits
+    of each particle by true_time; ``tracker_surfaces`` writes the version's geometry table from run 0's
+    tracker_surfaces.csv with the chunk that holds event 0 (utils/tracker_geometry.py)."""
     t0 = time.time()
     strict = strict_joins or manifest_path is not None
     expected = end_event - start_event + 1
@@ -669,9 +657,7 @@ def package_chunk(
         # first, so that the vertex links of this chunk use the completed truth
         objects = ["particles_completed"] + [o for o in objects if o != "particles_completed"]
     if "particles_full" in objects:
-        # v23 PU0 (Daniel 2026-12-06): truth/particles is produced per run (reco_tables truth_tables), not carried.
-        # Packaged first, so that the vertex links of this chunk read the truth rows packaged here and never a
-        # shard on disk (an earlier generation, or none).
+        # first, so that the vertex links of this chunk read the truth rows packaged here
         if "particles_completed" in objects:
             raise RuntimeError("particles_full and particles_completed both publish truth/particles")
         objects = ["particles_full"] + [o for o in objects if o != "particles_full"]
@@ -735,15 +721,12 @@ def package_chunk(
         group, published_name = OBJECT_LAYOUT[obj]
         out_dir = out_base / group / published_name
         out_dir.mkdir(parents=True, exist_ok=True)
-        out_file = out_dir / tt.shard_name(dataset_name_dot, group, published_name, start_event, end_event,
-                                           event_digits)
+        out_file = out_dir / tt.shard_name(dataset_name_dot, group, published_name, start_event, end_event)
 
         def stamped(schema: pa.Schema) -> pa.Schema:
             if not schema_version:
                 return schema
-            notes = dict(tt.COLUMN_NOTES.get(published_name, {}))
-            return tt.table_metadata(schema, group, published_name, schema_version, notes,
-                                     tt.DROPPED_COLUMNS.get(published_name))
+            return tt.table_metadata(schema, group, published_name, schema_version, tt.COLUMN_NOTES.get(published_name))
 
         writer: pq.ParquetWriter | None = None
         rows = 0
@@ -803,8 +786,6 @@ def package_chunk(
                 if shared_hits_from_hit_ids and obj in ("tracks", "truth_tracks"):
                     # After the covariance join, which brings the all-zero ROOT nSharedHits.
                     table = compute_shared_hits(table)
-                if tracker_detector_codes and obj in ("tracker_hits", "tracker_simhits"):
-                    table = tt.recode_tracker_detector(table, obj)
                 if fill_hit_index and obj == "tracker_simhits":
                     # after the id remap: the simhits of one released particle_id are numbered together
                     table = tt.fill_hit_index(table)
@@ -853,11 +834,8 @@ def package_chunk(
             incomplete.append(obj)
         logger.info("wrote %s (rows=%d, events=%d)", out_file.name, rows, events_seen)
 
-    # The version's geometry table: one file, written with the chunk that holds event 0, before anything of the
-    # chunk is promoted (a missing or invalid source fails the chunk). It is not a shard of the chunk and its
-    # source is not a table input: the manifest lists both under "geometry" (path, sha256, source, source_sha256;
-    # the source's sha256 is also in the digitisation record of run 0), so "inputs" and "outputs" stay the
-    # chunk's tables, as the controller's input audit and the finalizer expect.
+    # The version's geometry table, written with the chunk that holds event 0 before anything is promoted. The
+    # manifest records it and its source under "geometry", so "inputs" and "outputs" stay the chunk's tables.
     geometry = None
     if tracker_surfaces and start_event == 0 and not incomplete:
         if not schema_version:
@@ -1014,10 +992,9 @@ def main() -> None:
         # computed one is appended, which changes the schema. Allowed, but say so.
         logger.warning("shared_hits_from_hit_ids without track_covariance: n_shared_hits is appended")
     logger.info("sort_by_event_id=%s shared_hits_from_hit_ids=%s", sort_rows, shared_hits_from_hit_ids)
-    event_digits = int(config.get("event_digits", tt.DEFAULT_EVENT_DIGITS))
     schema_version = config.get("schema_version") or None
-    table_fixes = {k: bool(config.get(k, False)) for k in ("tracker_detector_codes", "fill_hit_index", "tracker_surfaces")}
-    logger.info("event_digits=%d schema_version=%s %s", event_digits, schema_version, table_fixes)
+    table_fixes = {k: bool(config.get(k, False)) for k in ("fill_hit_index", "tracker_surfaces")}
+    logger.info("schema_version=%s %s", schema_version, table_fixes)
 
     release_events = config.get("release_events")
     version_dir = out_base.parent
@@ -1045,7 +1022,7 @@ def main() -> None:
             strict_joins=bool(config.get("strict_joins", False)),
             truth_base_dir=Path((config.get("truth_completion") or {})["base_dir"])
             if (config.get("truth_completion") or {}).get("base_dir") else None,
-            event_digits=event_digits, schema_version=schema_version, **table_fixes,
+            schema_version=schema_version, **table_fixes,
         )
 
     if release_events:

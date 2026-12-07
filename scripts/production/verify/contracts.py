@@ -13,7 +13,6 @@ import sys
 from pathlib import Path
 
 SCHEMA_VERSION = "colliderml-release2-v23.1"   # footer key schema_version of every produced table (5c)
-DET_NOTE = ("Release 1 code of the hit's volume_id: 0 pixel neg endcap (16), 1 pixel barrel (17), 2 pixel pos endcap (18), 3 short strip neg endcap (23), 4 short strip barrel (24), 5 short strip pos endcap (25), 6 long strip neg endcap (28), 7 long strip barrel (29), 8 long strip pos endcap (30)")
 
 F, U8, U16, U32, U64, I8, I32, I64, B = "float", "uint8", "uint16", "uint32", "uint64", "int8", "int32", "int64", "bool"
 
@@ -62,22 +61,17 @@ CONTRACTS = {
         ("loc0", F, "mm", "", False), ("loc1", F, "mm", "", False), ("var_loc0", F, "mm^2", "> 0", False),
         ("var_loc1", F, "mm^2", "> 0 for 2D measurements", False),
         ("subspace", U8, "", "", False), ("x", F, "mm", "", False), ("y", F, "mm", "", False), ("z", F, "mm", "", False),
-        ("detector", U8, "", DET_NOTE, False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
-        ("surface_id", U32, "", "", False),
-        ("size_loc0", U16, "", "cells along loc0; times pitch0 of geometry/tracker_surfaces: cluster extent in mm", False),
-        ("size_loc1", U16, "", "cells along loc1; times pitch1 of geometry/tracker_surfaces: cluster extent in mm", False),
+        ("detector", U8, "", "", False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
+        ("surface_id", U32, "", "", False), ("size_loc0", U16, "", "", False), ("size_loc1", U16, "", "", False),
         ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False)]] + [
         fld("particle_ids", LL(U64), note="MCParticle indices contributing to the measurement; no 0"),
         fld("simhit_ids", LL(U32), note="indices into truth/tracker_simhits of the same event", nullable=False)],
-    "tracker_simhits": [EV] + [fld(n, L(t), u, note, nullable=nn) for n, t, u, nn, note in [
-        ("true_x", F, "mm", False, ""), ("true_y", F, "mm", False, ""), ("true_z", F, "mm", False, ""),
-        ("true_time", F, "ns", True, ""), ("tpx", F, "GeV", False, ""), ("tpy", F, "GeV", False, ""),
-        ("tpz", F, "GeV", False, ""), ("tE", F, "GeV", False, ""), ("dE", F, "GeV", False, ""),
-        ("particle_id", U64, "", True, ""),
-        ("hit_index", U16, "", False, "0..n-1 over the simhits of one particle_id of the event, ordered by true_time; "
-                                      "65535 without particle_id"),
-        ("detector", U8, "", False, DET_NOTE), ("volume_id", U8, "", False, ""), ("layer_id", U16, "", False, ""),
-        ("surface_id", U32, "", False, "")]],
+    "tracker_simhits": [EV] + [fld(n, L(t), u, nullable=nn) for n, t, u, nn in [
+        ("true_x", F, "mm", False), ("true_y", F, "mm", False), ("true_z", F, "mm", False), ("true_time", F, "ns", True),
+        ("tpx", F, "GeV", False), ("tpy", F, "GeV", False), ("tpz", F, "GeV", False), ("tE", F, "GeV", False),
+        ("dE", F, "GeV", False), ("particle_id", U64, "", True), ("hit_index", U16, "", False),
+        ("detector", U8, "", False), ("volume_id", U8, "", False), ("layer_id", U16, "", False),
+        ("surface_id", U32, "", False)]],
     "vertices": [EV] + [fld(n, L(t), u, note) for n, t, u, note in [
         ("vertex_id", U16, "", "0..N-1, AMVF order"), ("x", F, "mm", ""), ("y", F, "mm", ""), ("z", F, "mm", ""),
         ("cov_xx", F, "mm^2", "> 0"), ("cov_xy", F, "mm^2", ""), ("cov_xz", F, "mm^2", ""), ("cov_yy", F, "mm^2", "> 0"),
@@ -91,12 +85,9 @@ CONTRACTS = {
         fld("track_weights", LL(F), "", "AMVF weight per track_ids entry (NaN where AMVF returned a non-finite weight); n_tracks = count(weight > 0.1)"),
         fld("truth_interaction", L(I32), "", "vertex_primary of the position-matched reconstructable interaction, -1 none"),
         fld("truth_interaction_dz", L(F), "mm", "z_reco - z_truth of that match, NaN if none; |dz| <= 0.1")],
-    "calo_cells": [EV] + [fld(n, t, u, note) for n, t, u, note in [
-        ("detector", L(U8), "", "9 ECAL neg endcap, 10 ECAL barrel, 11 ECAL pos endcap, 12 HCAL neg endcap, 13 HCAL "
-                                "barrel, 14 HCAL pos endcap"),
-        ("cell_id", L(U64), "", ""), ("energy", L(F), "GeV", ""), ("x", L(F), "mm", ""), ("y", L(F), "mm", ""),
-        ("z", L(F), "mm", ""), ("time", L(F), "ns", ""), ("contrib_particle_ids", LL(U64), "", ""),
-        ("contrib_energies", LL(F), "GeV", "Geant4 deposit per contributing particle, GeV (not MeV)")]],
+    "calo_cells": [EV] + [fld(n, t, u) for n, t, u in [
+        ("detector", L(U8), ""), ("cell_id", L(U64), ""), ("energy", L(F), "GeV"), ("x", L(F), "mm"), ("y", L(F), "mm"),
+        ("z", L(F), "mm"), ("time", L(F), "ns"), ("contrib_particle_ids", LL(U64), ""), ("contrib_energies", LL(F), "GeV")]],
     "calo_clusters": [EV] + [fld(n, t, u, note) for n, t, u, note in [
         ("cluster_id", L(U32), "", "0..N-1"), ("energy", L(F), "GeV", "> 0"), ("x", L(F), "mm", ""),
         ("y", L(F), "mm", ""), ("z", L(F), "mm", ""), ("cell_ids", LL(U64), "", "calo_cells.cell_id values")]],
@@ -111,20 +102,11 @@ CONTRACTS = {
         ("endpoint_x", L(F), "mm"), ("endpoint_y", L(F), "mm"), ("endpoint_z", L(F), "mm"), ("color_a", L(I32), ""),
         ("color_b", L(I32), ""), ("parent_ids", LL(I64), ""), ("daughter_ids", LL(I64), "")]],
 }
-# The geometry table of a version (one file, no events): one row per sensitive tracker surface.
-CONTRACTS["tracker_surfaces"] = [
-    fld("volume_id", U8, "", "key (volume_id, layer_id, surface_id) as in tracker_hits and tracker_simhits", False),
-    fld("layer_id", U16, "", "", False), fld("surface_id", U32, "", "", False),
-    fld("detector", U8, "", DET_NOTE, False)] + [
-    fld(n, "double", u, note, False) for n, u, note in [
-        ("cx", "mm", "surface centre (local origin), global"), ("cy", "mm", ""), ("cz", "mm", ""),
-        ("ux", "", "unit vector of the loc0 axis, global"), ("uy", "", ""), ("uz", "", ""),
-        ("vx", "", "unit vector of the loc1 axis, global"), ("vy", "", ""), ("vz", "", ""),
-        ("nx", "", "unit normal, n = u x v"), ("ny", "", ""), ("nz", "", ""),
-        ("thickness", "mm", "sensor thickness of the digitisation; > 0"),
-        ("pitch0", "mm", "cell width along loc0; > 0"),
-        ("pitch1", "mm", "cell width along loc1 (long strips: the strip length); > 0")]] + [
-    fld("n_cells0", U32, "", "cells along loc0; > 0", False), fld("n_cells1", U32, "", "cells along loc1; > 0", False)]
+# the geometry table of a version (one file, no events): one row per sensitive tracker surface (D16)
+CONTRACTS["tracker_surfaces"] = [fld(n, t, nullable=False) for n, t in [
+    ("volume_id", U8), ("layer_id", U16), ("surface_id", U32), ("detector", U8)] + [(c, "double") for c in (
+        "cx", "cy", "cz", "ux", "uy", "uz", "vx", "vy", "vz", "nx", "ny", "nz", "thickness", "pitch0", "pitch1")] + [
+    ("n_cells0", U32), ("n_cells1", U32)]]
 _P18 = [EV] + [fld(n, t, u, note) for n, t, u, note in [
     ("particle_id", L(U64), "", "MCParticle index"), ("pdg_id", L(I64), "", ""), ("mass", L(F), "GeV", ""),
     ("energy", L(F), "GeV", ""), ("charge", L(F), "e", ""), ("vx", L(F), "mm", ""), ("vy", L(F), "mm", ""),
@@ -139,34 +121,12 @@ CONTRACTS["particles_pu0"] = _P18 + [fld(n, t, u) for n, t, u in [
     ("endpoint_z", L(F), "mm"), ("endpoint_px", L(F), "GeV"), ("endpoint_py", L(F), "GeV"), ("endpoint_pz", L(F), "GeV")]]
 
 
-# Columns of v22 that v23 does not publish (footer key dropped_columns of the table; checked by `schema`).
-_ANGLE_REASON = "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22."
-DROPPED_COLUMNS = {
-    "tracker_hits": {c: _ANGLE_REASON for c in ("local_eta", "local_phi", "global_eta", "global_phi", "eta_angle", "phi_angle")},
-    "pfos": {"goodness_of_pid": "dropped in v23 (Daniel 2026-12-06, D15): Pandora sets no such quantity; k4GaudiPandora never fills the edm4hep goodnessOfPID field, and the column was 0 for every PFO in v22."},
-}
-
-# Contracts of tables that v23 does not write itself.
-CARRIED_NOTE = {
-    "particles_pu0": "PU0 truth/particles is carried: each v23 shard is a link, under the v23 name with the "
-                     "zero-padded event range, to the hard_scatter v21 file of the same events. The files have no "
-                     "schema_version, table or column_notes footer keys (the one exception of the schema check, "
-                     "vlib.FOOTER_EXEMPT_CARRIED); columns and units are those of this contract.",
-}
-
-
 def write(out_dir: Path):
     out_dir.mkdir(parents=True, exist_ok=True)
     man = {}
     for name, fields in CONTRACTS.items():
         p = out_dir / f"{name}.json"
-        doc = {"object": name, "status": "draft", "schema_version": SCHEMA_VERSION}
-        if name in CARRIED_NOTE:
-            doc["carried"] = CARRIED_NOTE[name]
-        if name in DROPPED_COLUMNS:
-            doc["dropped_columns"] = DROPPED_COLUMNS[name]
-        doc["fields"] = fields
-        p.write_text(json.dumps(doc, indent=1) + "\n")
+        p.write_text(json.dumps({"object": name, "status": "draft", "schema_version": SCHEMA_VERSION, "fields": fields}, indent=1) + "\n")
         man[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
     (out_dir / "MANIFEST.json").write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
     return man

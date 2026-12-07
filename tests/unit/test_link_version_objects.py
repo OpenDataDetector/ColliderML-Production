@@ -68,34 +68,3 @@ def test_rename_protect_and_gap(tmp_path):
     r = _run("--dataset-dir", tmp_path / "st2", "--parent-dataset-dir", pub, "--parent", "v1", "--version", "v23",
              "--parquet", "truth/particles", "--terminal", "--events", 0, 199, "--expect-files", 3)
     assert r.returncode != 0 and "do not tile" in r.stderr
-
-
-def test_package_config_pads_the_link_name_only(tmp_path):
-    """v23 (2026-12-06): carried shards are linked under the zero-padded v23 name, width from the package
-    config's event_digits (default 7); the target keeps its name."""
-    import yaml
-    pub = tmp_path / "pub" / "c" / "d"
-    obj = pub / "v21" / "parquet" / "truth" / "particles"
-    obj.mkdir(parents=True)
-    for s in (0, 1000, 1279000):
-        (obj / f"c.d.v21.truth.particles.events{s}-{s + 999}.parquet").write_bytes(b"x")
-    cfg = tmp_path / "package_parquet_config.yaml"
-    cfg.write_text(yaml.safe_dump({"campaign": "c", "dataset": "d", "version": "v23"}))      # no key: default 7
-    st = tmp_path / "st" / "c" / "d"
-    base = ["--dataset-dir", st, "--parent-dataset-dir", pub, "--parent", "v21", "--version", "v23",
-            "--parquet", "truth/particles", "--terminal", "--events", 0, 1279999]
-    r = _run(*base, "--rename-version", "--package-config", cfg, "--apply")
-    assert r.returncode == 0, r.stderr
-    d = st / "v23" / "parquet" / "truth" / "particles"
-    names = sorted(p.name for p in d.iterdir())
-    assert names == ["c.d.v23.truth.particles.events0000000-0000999.parquet",
-                     "c.d.v23.truth.particles.events0001000-0001999.parquet",
-                     "c.d.v23.truth.particles.events1279000-1279999.parquet"]
-    assert Path((d / names[2]).readlink()) == (obj / "c.d.v21.truth.particles.events1279000-1279999.parquet").resolve()
-    # explicit width, and the two options are alternatives; padding the parent's own name is refused
-    st2 = tmp_path / "st2" / "c" / "d"
-    base2 = [str(st2) if x is st else x for x in base]
-    assert _run(*base2, "--rename-version", "--event-digits", 7, "--apply").returncode == 0
-    assert sorted(p.name for p in (st2 / "v23" / "parquet" / "truth" / "particles").iterdir()) == names
-    assert _run(*base2, "--rename-version", "--event-digits", 7, "--package-config", cfg).returncode != 0
-    assert _run(*base2, "--package-config", cfg).returncode != 0

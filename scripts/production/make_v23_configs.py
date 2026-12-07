@@ -8,16 +8,12 @@ v23 = v22 rerun from the tracking stage with (Daniel, 2026-11-21):
   * the digitisation seed string of the version each run replaces (D2):
     PU0 runs 0-7 and PU200 runs 0-15 from v20, PU200 runs 16-1562 from v22; PU0 runs 8-999 (no earlier
     version) use the formula of runs 0-7;
-  * PU0 extension (Daniel 2026-12-06, decisions 4a and 11a): all 1,000 Release 1 PU0 runs (1,280,000 events,
-    1,280 chunks of 1,000). Runs 8-999 have no v21/v22 parent, so truth/particles and truth/generator_particles
-    are produced for every PU0 run by the reco_tables stage (truth_tables: convert_particles_full.py on the Geant4
-    file and the run's ACTS particles). On run 0 the produced tables equal the v21 and v22 ones in every column
-    (testbed/v23_plan/r10/extension/PLAN.md), so runs 0-7 follow the same path and nothing is carried;
+  * PU0 extension (decisions 4a, 11a): all 1,000 Release 1 PU0 runs; truth/particles and generator_particles
+    produced for every run by reco_tables (truth_tables), nothing carried;
   * AMVF primary vertexing, packaged as reco/vertices;
   * packaging: rows sorted by event_id (D3), n_shared_hits from hit_ids,
-    Release 1 detector codes for the tracker volumes, tracker_simhits.hit_index filled, pfos.goodness_of_pid and
-    the six tracker_hits angle columns dropped, one geometry table per version (geometry/tracker_surfaces),
-    schema_version in every footer, zero-padded shard names (Daniel 2026-12-06),
+    tracker_simhits.hit_index, pfos.goodness_of_pid and the six tracker_hits angle columns dropped, a geometry
+    table per version, schema_version footer (Daniel 2026-12-06),
     generator_particles and vertices packaged, PU200 1000 chunks of 100 (events 0-99,999);
   * a provenance record per run and stage, commit must be on a pushed branch,
     .git_commit_success written by the packaging stage only;
@@ -162,7 +158,7 @@ TRACKING_EXTRA = (
     "vertexing: true               # AMVF on the ambiguity-resolved tracks -> performance_vertexing.root -> reco/vertices\n"
     "vertexing_write_track_info: true\n"
     "vertexing_track_links: true      # vertex -> track_id and AMVF weight (VertexTrackLinkWriter, v23 sim image)\n"
-    "output_tracker_surfaces: true    # tracker_surfaces.csv (frame, thickness, pitch, cells per surface): source of geometry/tracker_surfaces\n"
+    "output_tracker_surfaces: true    # D16: tracker_surfaces.csv, source of geometry/tracker_surfaces\n"
     "digitization_seed_replay_required: true\n"
     "digitization_seed_replay:     # D2: the seed string each run had in the version v23 replaces\n"
     "{replay}"
@@ -182,14 +178,9 @@ def sub_once(pattern, repl, text, name):
     return new
 
 
-# Tracking and packaging image (Daniel, 2026-12-06): built by the CI of OpenDataDetector/sw from PR 9 (on top of PR 8,
-# the sw:pr-8 base of the pilot). Its acts package carries two patches: the EDM4hep covariance order fix (D13b: the
-# track covariance is written in the EDM4hep parameter order, so Pandora's sigma(p)/p cut reads var(omega);
-# testbed/v23_plan/r10/actscov/RECORD.md) and VertexTrackLinkWriter (module colliderml_vertex_links, source in
-# image/vertex_track_links/). x86_64 manifest digest sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868, image id 6187af94...
-# The tag pr-9 can move (new commits, the aarch64 build): the launch record binds the full image id and the digest.
-# Tracking outputs equal those of colliderml-sim:20261207 (testbed/v23_plan/r10/swimage/RECORD.md).
-# The archive is a save of the pulled image (same id).
+# Tracking and packaging image (Daniel, 2026-12-06): sw PR 9, sw:pr-8 plus the EDM4hep covariance order fix (D13b)
+# and VertexTrackLinkWriter. x86_64 digest sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868;
+# the tag can move, the launch record binds the image id. The archive is a save of the pulled image.
 SIM_IMAGE = "ghcr.io/opendatadetector/sw:pr-9"
 SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207.tar"
 # Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
@@ -217,9 +208,7 @@ def build(src, dst, kind, base):
     if kind == "pandora":
         t = sub_once(r'^(\s*)container: "localhost/colliderml/reco:20261106"$', lambda m: f'{m.group(1)}container: "{PANDORA_IMAGE}"', t, dst)
         t = sub_once(r'^\s*container_tarball: ".*colliderml_reco_20261106.tar"\n', '', t, dst)   # no archive of this build
-        # Daniel 2026-12-06 (D13a): enable the Pandora track cut sigma(p)/p < 0.15. Valid only with the sim image that
-        # writes the EDM4hep covariance in EDM4hep order (sw:pr-9); with the earlier image the cut
-        # reads var(phi). Study: testbed/v23_plan/r10/trackcut/REPORT.md; fix and checks: r10/actscov/RECORD.md.
+        # D13a: the Pandora track cut sigma(p)/p < 0.15, valid only with the EDM4hep-order covariance of sw:pr-9
         t = sub_once(r"^max_track_sigma_pop: 999 .*$", "max_track_sigma_pop: 0.15      # sigma(p)/p < 0.15 (Daniel 2026-12-06, D13a; testbed/v23_plan/r10/trackcut/REPORT.md).\n"
                      "                               # Needs the EDM4hep-order covariance of sw:pr-9 (r10/actscov, r10/swimage)", t, dst)
         if re.search(r"^reset_randgauss_per_event:", t, re.M):
@@ -279,17 +268,13 @@ def build(src, dst, kind, base):
             "sort_by_event_id: true         # D3: outer rows strictly ascending in event_id\n"
             "vertex_links: true             # reco/vertices track_ids, track_weights, truth_interaction(_dz)\n"
             "drop_columns:                  # P-D3: no time measurement in the geometric digitisation\n"
-            "  tracker_hits: [time, var_time,   # true times: truth/tracker_simhits true_time\n"
+            "  tracker_hits: [time, var_time,   # true times: truth/tracker_simhits true_time; D16: angle columns\n"
             "                 local_eta, local_phi, global_eta, global_phi, eta_angle, phi_angle]\n"
-            "                                   # D16 (Daniel 2026-12-06): ATLAS dump features, not defined for ODD hits\n"
-            "  pfos: [goodness_of_pid]          # D15 (Daniel 2026-12-06): Pandora sets no such quantity (0 in v22);\n"
-            "                                   # per-run tables written before that date still hold the column\n"
+            "  pfos: [goodness_of_pid]          # D15: Pandora sets no such quantity\n"
             "shared_hits_from_hit_ids: true # n_shared_hits recomputed per event from hit_ids (ACTS leaves it 0)\n"
-            "tracker_detector_codes: true   # Daniel 2026-12-06 (5a): Release 1 detector code per tracker volume (0-8)\n"
             "fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time\n"
-            "tracker_surfaces: true         # D16: geometry/tracker_surfaces, one table per version, from run 0's tracker_surfaces.csv\n"
+            "tracker_surfaces: true         # D16: geometry/tracker_surfaces from run 0's tracker_surfaces.csv\n"
             f"schema_version: \"{SCHEMA_VERSION}\"   # 5c: footer keys schema_version, table, column_notes\n"
-            "event_digits: 7                # 5c: zero-padded shard names (events0000000-0000999; PU0 ids reach 1,279,999)\n"
         )
         if campaign == "full_pileup":
             # D8 (Daniel 2026-11-28): truth/particles is produced, not carried: the Release 1 rows unchanged plus

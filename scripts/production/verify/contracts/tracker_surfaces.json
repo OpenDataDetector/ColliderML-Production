@@ -8,7 +8,7 @@
    "type": "uint8",
    "nullable": false,
    "unit": "",
-   "note": "key (volume_id, layer_id, surface_id) as in tracker_hits and tracker_simhits"
+   "note": ""
   },
   {
    "name": "layer_id",
@@ -29,27 +29,27 @@
    "type": "uint8",
    "nullable": false,
    "unit": "",
-   "note": "Release 1 code of the hit's volume_id: 0 pixel neg endcap (16), 1 pixel barrel (17), 2 pixel pos endcap (18), 3 short strip neg endcap (23), 4 short strip barrel (24), 5 short strip pos endcap (25), 6 long strip neg endcap (28), 7 long strip barrel (29), 8 long strip pos endcap (30)"
+   "note": ""
   },
   {
    "name": "cx",
    "type": "double",
    "nullable": false,
-   "unit": "mm",
-   "note": "surface centre (local origin), global"
+   "unit": "",
+   "note": ""
   },
   {
    "name": "cy",
    "type": "double",
    "nullable": false,
-   "unit": "mm",
+   "unit": "",
    "note": ""
   },
   {
    "name": "cz",
    "type": "double",
    "nullable": false,
-   "unit": "mm",
+   "unit": "",
    "note": ""
   },
   {
@@ -57,7 +57,7 @@
    "type": "double",
    "nullable": false,
    "unit": "",
-   "note": "unit vector of the loc0 axis, global"
+   "note": ""
   },
   {
    "name": "uy",
@@ -78,7 +78,7 @@
    "type": "double",
    "nullable": false,
    "unit": "",
-   "note": "unit vector of the loc1 axis, global"
+   "note": ""
   },
   {
    "name": "vy",
@@ -99,7 +99,7 @@
    "type": "double",
    "nullable": false,
    "unit": "",
-   "note": "unit normal, n = u x v"
+   "note": ""
   },
   {
    "name": "ny",
@@ -119,36 +119,36 @@
    "name": "thickness",
    "type": "double",
    "nullable": false,
-   "unit": "mm",
-   "note": "sensor thickness of the digitisation; > 0"
+   "unit": "",
+   "note": ""
   },
   {
    "name": "pitch0",
    "type": "double",
    "nullable": false,
-   "unit": "mm",
-   "note": "cell width along loc0; > 0"
+   "unit": "",
+   "note": ""
   },
   {
    "name": "pitch1",
    "type": "double",
    "nullable": false,
-   "unit": "mm",
-   "note": "cell width along loc1 (long strips: the strip length); > 0"
+   "unit": "",
+   "note": ""
   },
   {
    "name": "n_cells0",
    "type": "uint32",
    "nullable": false,
    "unit": "",
-   "note": "cells along loc0; > 0"
+   "note": ""
   },
   {
    "name": "n_cells1",
    "type": "uint32",
    "nullable": false,
    "unit": "",
-   "note": "cells along loc1; > 0"
+   "note": ""
   }
  ]
 }

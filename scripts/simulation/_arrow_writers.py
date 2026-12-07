@@ -28,11 +28,8 @@ from acts import UnitConstants as u
 logger = logging.getLogger(__name__)
 
 
-# ODD volume_id -> detector code of the tracker tables (Release 1 numbering, one code per tracker volume;
-# the same table as postprocessing/utils/tracker_tables.TRACKER_VOLUME_DETECTOR_CODES, which packaging applies
-# again from volume_id). The volume ids are those of the ODD tracking geometry of the sw:pr-8 image, as read
-# back from the hit tables. Until v22 this map was keyed by the volume ids of another geometry build
-# (7, 8, 9, 12, 13, 14, 16, 17, 18), which gave 6, 7, 8 for the pixel volumes and 255 for every strip hit.
+# ODD volume_id -> Release 1 detector code (= postprocessing/utils/tracker_tables.TRACKER_VOLUME_DETECTOR_CODES).
+# Until v22 this map was keyed by the volume ids of another geometry build, so strip hits got 255.
 _ODD_TRACKER_VOLUME_MAP: dict[int, int] = {
     16: 0,  # PixelEndcapNeg
     17: 1,  # PixelBarrel
