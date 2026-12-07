@@ -345,7 +345,6 @@ def provenance_required_error(config: dict) -> str | None:
 
 
 # promotion journal (Codex re-review finding 5): <attempt dir>/promotion.json
-# r9 H4 (Codex review of 2026-11-30): the production writer entry points need the pinned launch record.
 PRODUCTION_ROOTS = ("/global/cfs/cdirs/m4958/data/ColliderML",)     # as scripts/production/v23_control.py
 LAUNCH_RECORD_ENV = "COLLIDERML_LAUNCH_RECORD"
 LAUNCH_DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"
@@ -366,11 +365,8 @@ def launch_record_digest(rec: dict) -> str:
 
 
 def launch_record_error(config: dict, env=None) -> str | None:
-    """A production version dir (.provenance_required, or any dir under a production root) is written only under a
-    frozen launch record: COLLIDERML_LAUNCH_RECORD and its pinned digest COLLIDERML_LAUNCH_DIGEST (both exported by
-    `v23_control.py dispatch`) must be set, the record's own digest must verify and equal the pin, and the record
-    must name this version dir. Checked by every writer entry point before its first write (provenance_preflight.py
-    for the shell drivers, run_stage.py itself); the per-unit rule is the driver's `v23_control.py unit-check`."""
+    """A production version dir is written only under the launch record named by COLLIDERML_LAUNCH_RECORD with the
+    pinned digest COLLIDERML_LAUNCH_DIGEST (both exported by dispatch), and the record must cover the dir."""
     env = os.environ if env is None else env
     try:
         base = (config.get("common") or {}).get("output_base_dir") or config.get("output_base_dir")
@@ -531,8 +527,6 @@ def build_record(*, config: dict, config_path, unit: int, rc: int, t_start: floa
         "effective_config_sha256": effective_config_sha256(config),
         "env_setup_redacted_sha256": redacted_sha256(env_setup_path),
         "git": git_state(repo) if repo else None,
-        # r9 H4: the launch record this attempt ran under (None outside a dispatched block); v23_control accepts a
-        # production attempt only with its own digest here
         "launch_digest": os.environ.get(LAUNCH_DIGEST_ENV) or None,
         "container": container,
         "image_id": image_id(container),

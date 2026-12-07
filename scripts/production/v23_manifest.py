@@ -1,27 +1,15 @@
 #!/usr/bin/env python3
-"""File manifests of the inputs a v23 campaign reads but does not produce (Daniel 2026-12-06, decisions 2 and 8).
-
-Two sets of published files are bound into the launch record by sha256, and must be read-only:
-  reference   the v22 per-run tables the tracking checks compare against (runs/<n>/{particles,tracker_simhits,
-              tracker_hits,tracks}/*.parquet of each campaign's tracking_reference; about 2 TB)
-  inputs      the Release 1 Geant4 files the campaign links to (parent_sources["edm4hep.root"] of each campaign, one
-              per run; about 16 TB)
-The file lists come from the launch spec and its stage configs (run counts), never from a run range typed here.
+"""sha256 manifests of the files a v23 campaign reads but does not produce, bound into the launch record by freeze
+(--reference-manifest, --input-manifest). The file lists come from the launch spec.
+  reference   the per-run tables the tracking checks compare against (v22, Release 1 tables of the extension)
+  inputs      the Release 1 Geant4 file of every run (parent_sources["edm4hep.root"])
 
   hash   --kind K --spec SPEC.yaml --journal J [--workers 64] [--shard i/n | --shard auto]
-         sha256 of every file, in parallel, appended to a journal (one JSON line per file, fsynced). RESUMABLE: a
-         file whose journal line has the current size and mtime is not read again. --shard splits the list over
-         several tasks or nodes (auto: SLURM_PROCID of SLURM_NTASKS); each shard writes J.<i>of<n>.
+         sha256 of every file into a journal; resumable; --shard splits the list (auto: SLURM_PROCID of SLURM_NTASKS)
   seal   --kind K --spec SPEC.yaml --journal J --out MANIFEST.json
-         the manifest (path -> size, mtime_ns, sha256) from the journal(s) J and J.*of*; every listed file must be
-         in a journal with its current size and mtime. Written once (exclusive create, mode 0440) with its digest.
+         the manifest from the journal(s); every file hashed in its current state; written once, mode 0440
   list-permission-changes --kind K --spec SPEC.yaml --out-dir DIR
-         LISTS ONLY; it never changes a mode. Writes DIR/<kind>_permission_changes.tsv (path, mode now, mode after
-         chmod a-w, owner, group), DIR/<kind>_apply_readonly.sh (the chmod commands, for the operator to review and
-         run) and DIR/<kind>_undo_readonly.sh (restores every recorded mode).
-
-v23_control.py freeze takes the sealed manifests (--reference-manifest, --input-manifest); `v23_control.py rehash`
-repeats the full hash against the launch record before a release.
+         lists only (never changes a mode): a TSV of the files with a write bit, an apply script and an undo script
 """
 from __future__ import annotations
 
@@ -57,7 +45,7 @@ def stat_entry(path) -> dict:
 
 
 def hash_one(path: str) -> dict:
-    """sha256 of one file with its size and mtime; an entry with "error" when the file changed while it was read."""
+    """sha256 of one file with its size and mtime, or "error" when it changed while it was read."""
     try:
         before = stat_entry(path)
         h = hashlib.sha256()
@@ -114,8 +102,7 @@ def parse_shard(text: str | None) -> tuple[int, int]:
 
 
 def hash_files(paths, journal: str, workers: int = 32, shard: tuple[int, int] = (0, 1), log=print) -> dict:
-    """Hash every path of this shard that the journals do not already hold in its current state; append each result
-    to the shard's journal. Returns {"entries": path -> entry, "hashed": n, "reused": n, "errors": [..]}."""
+    """Hash every path of this shard not already in a journal in its current state; append to the shard's journal."""
     paths = sorted({os.path.realpath(p) for p in paths})
     i, n = shard
     mine = [p for k, p in enumerate(paths) if k % n == i]
@@ -146,8 +133,7 @@ def hash_files(paths, journal: str, workers: int = 32, shard: tuple[int, int] = 
 
 
 def seal(kind: str, paths, journal: str, out: str, spec_sha256: str | None = None) -> tuple[dict | None, list[str]]:
-    """The manifest of exactly the listed files, each with a journal entry in its current state. Exclusive create,
-    0440; nothing is written when a file is missing from the journals or changed since it was hashed."""
+    """The manifest of exactly the listed files, each hashed in its current state; exclusive create, 0440."""
     paths = sorted({os.path.realpath(p) for p in paths})
     done = read_journals(journal)
     probs = [f"{p}: not hashed, or changed since (size or mtime)" for p in paths if not current(done.get(p), p)]
@@ -190,8 +176,7 @@ def load_manifest(path, kind: str) -> tuple[dict, str | None, list[str]]:
 
 
 def manifest_file_problems(files: dict, want_paths, require_read_only: bool, what: str) -> list[str]:
-    """Each wanted file is in the manifest and is still that file on disk (size, mtime); with require_read_only it
-    has no write bit at all. One line per kind of problem, with a count and an example."""
+    """Each wanted file is in the manifest, unchanged on disk (size, mtime) and, if required, without a write bit."""
     missing, changed, writable = [], [], []
     for p in want_paths:
         m = files.get(p)

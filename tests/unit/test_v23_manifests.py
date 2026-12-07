@@ -73,9 +73,9 @@ def test_v23_file_lists_come_from_the_spec_not_from_a_run_range(camp):
 
 def test_v23_d8_h10_production_freeze_needs_both_manifests_read_only_and_current(camp, capsys):
     assert camp.freeze(reference=None)[0] == 1
-    assert "needs the reference manifest" in capsys.readouterr().out
+    assert "needs --reference-manifest" in capsys.readouterr().out
     assert camp.freeze(inputs=None)[0] == 1
-    assert "needs the Release 1 input manifest" in capsys.readouterr().out
+    assert "needs --input-manifest" in capsys.readouterr().out
     reference, inputs = camp.manifest("reference"), camp.manifest("inputs")
     table = camp.v22 / "runs" / "1" / "tracks" / "tracks.parquet"       # out of the frozen sample (run 0)
     os.chmod(table, 0o664)

@@ -25,7 +25,7 @@ def test_v23_production_freeze_passes_and_binds_everything(camp, capsys):
     assert oct(os.stat(camp.record).st_mode & 0o777) == "0o440"
     assert rec["authorization_sha256"] == rp.sha256_file(camp.auth_path)
     assert rec["launch_spec"]["sha256"] == rp.sha256_file(camp.spec_path)
-    assert f"--launch-digest {rec['digest']}" in capsys.readouterr().out
+    assert f"digest {rec['digest']}" in capsys.readouterr().out
 
 
 def test_v23_h2_authorization_is_read_once_checked_against_one_sha_and_read_only(camp, capsys, monkeypatch):

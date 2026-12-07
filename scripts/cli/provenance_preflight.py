@@ -19,7 +19,7 @@ def main() -> int:
         print(f"provenance preflight: {req}")
         return 1
     req = run_provenance.launch_record_error(cfg or {})
-    if req:                     # r9 H4: a production version dir needs the pinned launch record, before any write
+    if req:
         print(f"provenance preflight: {req}")
         return 1
     if not prov.get("require_pushed_commit"):

@@ -829,12 +829,12 @@ def test_finalizer_admits_only_the_record_s_packaging_reuse(tmp_path):
     rec["digest"] = vc.record_digest(rec)
     p = tmp_path / "rec.json"
     p.write_text(json.dumps(rec))
-    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p))) == ["a" * 40, "b" * 40]
-    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=None)) == ["a" * 40]
+    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p), launch_digest=None)) == ["a" * 40, "b" * 40]
+    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=None, launch_digest=None)) == ["a" * 40]
     rec2 = dict(rec, accepted_shas={"digitization": ["c" * 40]})
     rec2["digest"] = vc.record_digest({k: v for k, v in rec2.items() if k != "digest"})
     p.write_text(json.dumps(rec2))
-    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p))) == ["a" * 40]
+    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p), launch_digest=None)) == ["a" * 40]
 
 
 def test_option_b_seed_readback_is_bound(mini):

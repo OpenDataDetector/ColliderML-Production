@@ -181,7 +181,7 @@ def test_v23_medium_hard_linked_or_copied_track_tables_are_a_self_comparison(ver
     t.unlink()
     os.link(tmp_path / "ref" / "runs" / "3" / "tracks" / "t.parquet", t)       # another realpath, the same inode
     r = run()
-    assert not r.passed and any("same file on both sides" in d for d in r.details)
+    assert not r.passed and any("same bytes on both sides" in d for d in r.details)
     t.unlink()
     shutil.copy(tmp_path / "ref" / "runs" / "3" / "tracks" / "t.parquet", t)
     r = run()
