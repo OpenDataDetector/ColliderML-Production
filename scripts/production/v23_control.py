@@ -3175,6 +3175,7 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
             dst = tmp / rel
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(v / rel, dst)
+            os.chmod(dst, 0o444)            # published files are read-only, as the shards
         os.rename(v / "parquet", tmp / "parquet"); moved = True
         os.rename(tmp, tgt)                                 # publication point
     except BaseException:
