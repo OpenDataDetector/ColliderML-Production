@@ -85,14 +85,14 @@
    "type": "list<element: uint16>",
    "nullable": false,
    "unit": "",
-   "note": "0..n-1 over the simhits of one particle_id of the event, ordered by true_time; 65535 without particle_id"
+   "note": ""
   },
   {
    "name": "detector",
    "type": "list<element: uint8>",
    "nullable": false,
    "unit": "",
-   "note": "Release 1 code of the hit's volume_id: 0 pixel neg endcap (16), 1 pixel barrel (17), 2 pixel pos endcap (18), 3 short strip neg endcap (23), 4 short strip barrel (24), 5 short strip pos endcap (25), 6 long strip neg endcap (28), 7 long strip barrel (29), 8 long strip pos endcap (30)"
+   "note": ""
   },
   {
    "name": "volume_id",

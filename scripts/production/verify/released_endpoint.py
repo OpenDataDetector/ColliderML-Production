@@ -17,8 +17,8 @@ sources of every contributing run and compares, event by event, at zero toleranc
       ACTS fitter's own record; the ActsTracks trackerHits relation is empty in these files);
   (5) PFOs: every track edge points to ActsTracks and every cluster edge to GaudiPandoraClusters (collection ids
       from podio_metadata), indices in range, released track_ids/cluster_ids equal the relation lists PFO by
-      PFO, and pdg, charge (rounded, int8), energy, momentum equal float32 of the source; the source
-      goodnessOfPID, which v23 does not release (D15, 2026-12-06), is 0 for every PFO;
+      PFO, and pdg, charge (rounded, int8), energy, momentum equal float32 of the source, and the
+      unreleased source goodnessOfPID is 0 (D15);
   (6) clusters: released calo_clusters energy and position equal float32 of GaudiPandoraClusters, and each
       cluster's released cell_ids equal the cellID of its hits, each hit resolved through its collectionID to one
       of the four digitised calorimeter collections (any other collection fails);
@@ -93,7 +93,7 @@ def stream_rows(paths, columns, window, batch_size=2):
     for p in paths:
         pf = pq.ParquetFile(p)
         for b in pf.iter_batches(batch_size=batch_size, columns=columns):
-            ev = event_ids(b.column("event_id"))     # r9 H12: stored integers only
+            ev = event_ids(b.column("event_id"))
             for i, e in enumerate(ev):
                 if prev is not None and e <= prev:
                     raise ValueError(f"{p.name}: event_id {e} after {prev} (not strictly ascending)")
@@ -433,7 +433,6 @@ def _compare_event(g, src: _Run, rows, bz_t, rel_tol) -> str | None:
     for rk, sk in (("energy", "energy"), ("px", "momentum.x"), ("py", "momentum.y"), ("pz", "momentum.z")):
         if not _f32eq(gp(sk), f[rk]):
             return f"PFO {rk} differs from float32 of the source"
-    # goodness_of_pid is not released (D15): the drop loses nothing only while the source field is 0
     if np.any(np.asarray(gp("goodnessOfPID")) != 0):
         return "source goodnessOfPID is not 0 for every PFO: the dropped column goodness_of_pid would hold information"
     # (7) calorimeter payload (built first: the cluster cells are checked against it)

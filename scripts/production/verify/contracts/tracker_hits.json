@@ -2,14 +2,6 @@
  "object": "tracker_hits",
  "status": "draft",
  "schema_version": "colliderml-release2-v23.1",
- "dropped_columns": {
-  "local_eta": "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22.",
-  "local_phi": "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22.",
-  "global_eta": "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22.",
-  "global_phi": "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22.",
-  "eta_angle": "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22.",
-  "phi_angle": "dropped in v23 (Daniel 2026-12-06, D16): ATLAS dump features, not defined for ODD hits; ACTS fills the field only in its ATLAS dump reader and the column was 0 for every hit in v22."
- },
  "fields": [
   {
    "name": "event_id",
@@ -79,7 +71,7 @@
    "type": "list<element: uint8>",
    "nullable": false,
    "unit": "",
-   "note": "Release 1 code of the hit's volume_id: 0 pixel neg endcap (16), 1 pixel barrel (17), 2 pixel pos endcap (18), 3 short strip neg endcap (23), 4 short strip barrel (24), 5 short strip pos endcap (25), 6 long strip neg endcap (28), 7 long strip barrel (29), 8 long strip pos endcap (30)"
+   "note": ""
   },
   {
    "name": "volume_id",
@@ -107,14 +99,14 @@
    "type": "list<element: uint16>",
    "nullable": false,
    "unit": "",
-   "note": "cells along loc0; times pitch0 of geometry/tracker_surfaces: cluster extent in mm"
+   "note": ""
   },
   {
    "name": "size_loc1",
    "type": "list<element: uint16>",
    "nullable": false,
    "unit": "",
-   "note": "cells along loc1; times pitch1 of geometry/tracker_surfaces: cluster extent in mm"
+   "note": ""
   },
   {
    "name": "n_channels",
