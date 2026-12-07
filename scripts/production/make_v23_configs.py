@@ -179,10 +179,10 @@ def sub_once(pattern, repl, text, name):
 
 
 # Tracking and packaging image (Daniel, 2026-12-06): sw PR 9, sw:pr-8 plus the EDM4hep covariance order fix (D13b)
-# and VertexTrackLinkWriter. x86_64 digest sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868;
+# and VertexTrackLinkWriter. x86_64 digest sha256:d91907fa137af5321ea2d5cacd16e3dd13b6464f07b403cc24af4ec5b4dc0b1b;
 # the tag can move, the launch record binds the image id. The archive is a save of the pulled image.
 SIM_IMAGE = "ghcr.io/opendatadetector/sw:pr-9"
-SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207.tar"
+SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207b.tar"
 # Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
 # ghcr.io/opendatadetector/colliderml-reco:20261127 (manifest digest
 # sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9, image id a61ba905..., ECAL gap

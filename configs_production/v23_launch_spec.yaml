@@ -31,7 +31,7 @@ rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTI
   # PU0: measured on 40 runs of the merged code, 2026-12-06 (testbed/v23_plan/r10/extension/PLAN.md)
   hard_scatter: {digitization: 0.0244, pandora_reco: 0.0167, reco_tables: 0.0128, package_parquet: 0.0035, verify: 0.0113}
 required_image_ids:            # freeze refuses an image tag that resolves to another id
-  ghcr.io/opendatadetector/sw:pr-9: 6187af94c646eb66870a7f624be0df0300b998137d38494554f2b6e1e20d292a
+  ghcr.io/opendatadetector/sw:pr-9: e11755838b16fd67942bf25757532cf039c452041e5920d4c5e3751489f20040
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
   ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
 # Policy flags are literal true / false (0, null or "false" are refused).
@@ -80,7 +80,7 @@ approved_resources:            # sha256 of the Pandora settings and photon likel
 registry_digests:              # reco pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md),
                                # sim: x86_64 image built by the sw CI from OpenDataDetector/sw PR 9, the pilot's sw:pr-8 plus
                                # the EDM4hep covariance order fix and the vertex-track link writer (testbed/v23_plan/r10/swimage)
-  ghcr.io/opendatadetector/sw:pr-9: "sha256:5c6068955d9fd76920dfa9e5b84f0dada0f2b0d639d1c6068d0106086445e868"
+  ghcr.io/opendatadetector/sw:pr-9: "sha256:d91907fa137af5321ea2d5cacd16e3dd13b6464f07b403cc24af4ec5b4dc0b1b"
   ghcr.io/opendatadetector/colliderml-reco:20261127: "sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
 campaigns:
   full_pileup:
