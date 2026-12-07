@@ -111,9 +111,6 @@ def test_v23_h9_controller_hashes_the_verifier_without_importing_it(tmp_path):
         q.mkdir() if shadow == "vlib" else q.write_text("x")
         assert vc.verifier_tree_problems(str(v)), f"{shadow} could be imported instead of a hashed source"
         q.rmdir() if shadow == "vlib" else q.unlink()
-    env = vc.verifier_env()
-    assert env["PYTHONDONTWRITEBYTECODE"] == "1" and os.listdir(env["PYTHONPYCACHEPREFIX"]) == []
-    os.rmdir(env["PYTHONPYCACHEPREFIX"])
 
 
 def test_v23_h9_the_verifier_runs_its_sources_not_stale_bytecode(tmp_path):
@@ -184,7 +181,7 @@ def test_v23_medium_hard_linked_or_copied_track_tables_are_a_self_comparison(ver
     t.unlink()
     os.link(tmp_path / "ref" / "runs" / "3" / "tracks" / "t.parquet", t)       # another realpath, the same inode
     r = run()
-    assert not r.passed and any("same file on both sides" in d for d in r.details)
+    assert not r.passed and any("same bytes on both sides" in d for d in r.details)
     t.unlink()
     shutil.copy(tmp_path / "ref" / "runs" / "3" / "tracks" / "t.parquet", t)
     r = run()

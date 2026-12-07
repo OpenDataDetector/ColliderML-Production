@@ -376,19 +376,19 @@ def test_f_authorization_outside_repo_and_bound_decisions(tmp_path):
             "decision_records": {str(dec): rp.sha256_file(dec)}}
     f = tmp_path / "auth.json"
     sha = _auth_file(f, good)
-    auth, probs = vc.load_authorization(str(f), sha)
+    auth, _, probs = vc.read_authorization(str(f), sha)
     assert probs == [] and auth["approved_sha"] == "b" * 40
     inside = REPO / "configs_production" / ".auth_test_tmp.json"
     try:
         sha_in = _auth_file(inside, good)
-        assert vc.load_authorization(str(inside), sha_in)[1], "an authorization inside the repo (would dirty the tree) is refused"
+        assert vc.read_authorization(str(inside), sha_in)[2], "an authorization inside the repo (would dirty the tree) is refused"
     finally:
         inside.unlink()
     sha = _auth_file(f, dict(good, approved_sha="FILL_AT_SIGN_OFF"))
-    assert any("40 hex" in x for x in vc.load_authorization(str(f), sha)[1])
+    assert any("40 hex" in x for x in vc.read_authorization(str(f), sha)[2])
     dec.write_text("edited after signing")
     sha = _auth_file(f, good)
-    assert any("decision record" in x for x in vc.load_authorization(str(f), sha)[1])
+    assert any("decision record" in x for x in vc.read_authorization(str(f), sha)[2])
     # the tracked spec keeps its placeholder: freezing never needs an edit of it
     spec = yaml.safe_load((REPO / "configs_production/v23_launch_spec.yaml").read_text())
     assert spec["approved_sha"] == "FILL_AT_SIGN_OFF" and spec["campaigns"]["full_pileup"]["carried"] == []
@@ -829,12 +829,12 @@ def test_finalizer_admits_only_the_record_s_packaging_reuse(tmp_path):
     rec["digest"] = vc.record_digest(rec)
     p = tmp_path / "rec.json"
     p.write_text(json.dumps(rec))
-    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p))) == ["a" * 40, "b" * 40]
-    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=None)) == ["a" * 40]
+    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p), launch_digest=None)) == ["a" * 40, "b" * 40]
+    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=None, launch_digest=None)) == ["a" * 40]
     rec2 = dict(rec, accepted_shas={"digitization": ["c" * 40]})
     rec2["digest"] = vc.record_digest({k: v for k, v in rec2.items() if k != "digest"})
     p.write_text(json.dumps(rec2))
-    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p))) == ["a" * 40]
+    assert fv.admitted_shas(argparse.Namespace(approved_sha="a" * 40, launch_record=str(p), launch_digest=None)) == ["a" * 40]
 
 
 def test_option_b_seed_readback_is_bound(mini):
@@ -1107,7 +1107,7 @@ def test_r8_c4_freeze_without_authorization_refuses_the_production_spec(tmp_path
     assert "purpose" in capsys.readouterr().out
     sha = _auth_file(a, {"approved_sha": "a" * 40, "authorized_by": "x", "date": "d", "purpose": "launch",
                          "decision_records": {str(dec): rp.sha256_file(dec)}})
-    assert vc.load_authorization(str(a), sha)[1]
+    assert vc.read_authorization(str(a), sha)[2]
 
 
 def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, tmp_path, monkeypatch, capsys):

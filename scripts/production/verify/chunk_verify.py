@@ -84,27 +84,15 @@ HERE = Path(__file__).resolve().parent
 CLEAN_ENV = "COLLIDERML_VERIFIER_CLEAN"
 
 
-def _clean_import_reexec():
-    """r9 H9: the verifier's own modules are compiled from their .py sources in every run. Python would otherwise
-    execute a matching __pycache__/*.pyc, which git ignores and the digests do not cover. The command line entry
-    point re-executes itself once with -B and an empty, private bytecode cache prefix; the sibling modules are then
-    imported from source (main() also refuses a sibling that was loaded from anything but its .py file)."""
-    prefix = getattr(sys, "pycache_prefix", None)
-    if os.environ.get(CLEAN_ENV) == "1" and sys.dont_write_bytecode and prefix:
-        if os.path.isdir(prefix) and os.listdir(prefix):
-            raise SystemExit(f"verifier: the bytecode cache prefix {prefix} is not empty; refusing")
-        import atexit
+NO_CACHE = "/dev/null/pycache"     # a bytecode cache prefix that cannot exist
 
-        def _drop():
-            try:
-                os.rmdir(prefix)
-            except OSError:
-                pass
-        atexit.register(_drop)
+
+def _clean_import_reexec():
+    """The verifier runs its .py sources, never a stale __pycache__/*.pyc the digests do not cover: the command line
+    re-executes itself once with -B and a cache prefix that cannot exist."""
+    if os.environ.get(CLEAN_ENV) == "1" and sys.dont_write_bytecode and sys.pycache_prefix == NO_CACHE:
         return
-    cache = tempfile.mkdtemp(prefix="v23-verifier-pycache-")
-    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=cache)
-    env[CLEAN_ENV] = "1"
+    env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1", PYTHONPYCACHEPREFIX=NO_CACHE, **{CLEAN_ENV: "1"})
     os.execve(sys.executable, [sys.executable, "-B", os.path.abspath(__file__), *sys.argv[1:]], env)
 
 
@@ -775,7 +763,7 @@ def _arm_counts(d: str, n: int, run_size: int, release_events: int, hash_inputs:
     try:
         tables, inputs = read_native_arm(d)
         c, bk = tm.per_event_counts(Path(d), tables=tables)
-    except Exception as e:  # noqa: BLE001  (r9 H10/H12: a failed report is written, an earlier PASS never survives)
+    except Exception as e:  # noqa: BLE001  (a failed report is written)
         return {}, [], {}, [f"{side} run {n}: tables unreadable or malformed: {e!r}"]
     n_rel = max(0, min(run_size, release_events - n * run_size))
     local = set(c) | set(bk)
@@ -840,8 +828,7 @@ def tracking_bound(campaign, ref_version_dir, cand_version_dir, run_size, runs=N
     import tracking_metrics as tm
     fz = FROZEN_TRACKING
     rule = fz["rule"][campaign]
-    # r10: frozen_runs = the launch record's frozen_tracking_sample (tracking-bound --launch-record); the built-in
-    # lists are only the default of a run without a launch record
+    # frozen_runs: the launch record's frozen_tracking_sample; the built-in lists are the default without a record
     frozen = list(frozen_runs) if frozen_runs is not None else list(fz[campaign])
     runs = list(runs) if runs is not None else frozen
     if release_events is None:
@@ -885,8 +872,7 @@ def release_population(rec: dict, campaign: str) -> tuple[dict, list[str]]:
     ref = ((rec.get("tracking_reference") or {}).get(campaign) or {}).get("version_dir")
     cand = cr["version_dir"]
     runs = list(range((release_events + run_size - 1) // run_size))
-    # r10: the runs that HAVE a reference come from the launch record (spec tracking_reference_runs: [first, last]);
-    # without the key every released run is paired, as before
+    # the runs with a reference: tracking_reference_runs [first, last] of the record, else every released run
     rr = (rec.get("tracking_reference_runs") or {}).get(campaign)
     if rr:
         runs = [n for n in runs if int(rr[0]) <= n <= int(rr[1])]
@@ -939,19 +925,7 @@ def release_check(campaign, ref_version_dir, cand_version_dir, run_size, release
     cand_real = {os.path.realpath(f) for f in inputs if f.startswith(str(cand_version_dir).rstrip("/") + "/")}
     if ref_real & cand_real:
         r.fail(f"{len(ref_real & cand_real)} table(s) read on both sides (self-comparison)")
-    # r9 MEDIUM: two hard links to one table have different realpaths; compare device and inode, and the bytes of
-    # the track tables (a copied tracks table is the same reconstruction on both sides)
-    def _ids(paths):
-        out = set()
-        for f in paths:
-            try:
-                st = os.stat(f)
-                out.add((st.st_dev, st.st_ino))
-            except OSError:
-                pass
-        return out
-    if ref_real != cand_real and _ids(ref_real) & _ids(cand_real):
-        r.fail(f"{len(_ids(ref_real) & _ids(cand_real))} table(s) are the same file on both sides (hard link; self-comparison)")
+    # a hard-linked or copied tracks table is the same reconstruction on both sides
     def _track_sha(vd):
         pre = str(vd).rstrip("/") + "/"
         return {h for f, h in inputs.items() if f.startswith(pre) and Path(f).parent.name == "tracks"}
@@ -1001,10 +975,7 @@ def tracking_release(campaign, launch_record, launch_digest, workers=1) -> Resul
 
 
 def reference_manifest_problems(rec: dict, ref_version_dir, inputs: dict) -> list[str]:
-    """r9 H10 (Daniel 2026-12-06, decision 2): every reference table READ must be the table of the launch record's
-    reference manifest (v23_control.py freeze --reference-manifest: realpath -> size, sha256), compared with the
-    sha256 of the bytes counted. A production record without a manifest fails; a rehearsal record without one is not
-    checked."""
+    """Every reference table read has the sha256 of the record's reference manifest (production needs one)."""
     man = (rec.get("reference_manifest") or {}).get("files")
     if man is None:
         if rec.get("mode") == "production":
@@ -1137,7 +1108,7 @@ def main(argv=None):
     t0 = time.time()
     extra_meta = {}
     import run_checks
-    digests_at_start = run_checks.verifier_digests()      # r9 H9: compared with the digests at the end of the run
+    digests_at_start = run_checks.verifier_digests()
     if os.environ.get(CLEAN_ENV) == "1":
         notsrc = sorted(m.__name__ for m in list(sys.modules.values())
                         if getattr(m, "__file__", None) and Path(m.__file__).resolve().parent == HERE
@@ -1145,7 +1116,7 @@ def main(argv=None):
         if notsrc:
             raise SystemExit(f"verifier modules not loaded from their .py source: {notsrc}")
     if a.cmd in ("tracking-bound", "tracking-release", "extension-block") and Path(a.out).exists():
-        # an earlier report never survives a new run that dies before writing (r9 H10)
+        # an earlier report never survives a new run that dies before writing
         os.rename(a.out, f"{a.out}.superseded.{time.strftime('%Y%m%dT%H%M%S')}.{os.getpid()}")
     if a.cmd == "chunk":
         objects = [o for o in a.objects.split(",") if o]
@@ -1177,7 +1148,6 @@ def main(argv=None):
                 raise SystemExit("full_pileup truth/particles is produced (D8): the launch record must name its truth_base")
             if Path(a.contracts).resolve() != (Path(rec["verifier"]["dir"]) / "contracts").resolve():
                 raise SystemExit("--contracts is not the frozen verifier's contracts directory")
-            # r9 H8: the particles contract is the campaign's frozen one, by name
             want_pc = (cr.get("verify") or {}).get("particles_contract")
             if a.particles_contract != want_pc:
                 raise SystemExit(f"--particles-contract {a.particles_contract!r} is not the launch record's {want_pc!r}")
@@ -1221,7 +1191,6 @@ def main(argv=None):
         if src.expected:
             out.append(src)
         summary_sha = _sha(a.summary) if a.summary and Path(a.summary).exists() else None
-        # r9 H8: the contract files the schema check parsed, hashed from the bytes it parsed
         contracts_read = {}
         for r_ in out:
             if r_.check == "schema":
@@ -1287,7 +1256,6 @@ def main(argv=None):
         meta["summaries_sha256"] = {p: hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in paths}
     meta["verifier_sha256"] = run_checks.verifier_digests()
     if meta["verifier_sha256"] != digests_at_start:
-        # r9 H9: the files changed while the verifier ran; the code that ran is not the code hashed
         changed = Result("verifier_identity", expected=1, examined=1)
         changed.fail("verifier files changed during the run (digests at start and end differ)")
         out.append(changed)

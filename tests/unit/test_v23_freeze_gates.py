@@ -25,7 +25,7 @@ def test_v23_production_freeze_passes_and_binds_everything(camp, capsys):
     assert oct(os.stat(camp.record).st_mode & 0o777) == "0o440"
     assert rec["authorization_sha256"] == rp.sha256_file(camp.auth_path)
     assert rec["launch_spec"]["sha256"] == rp.sha256_file(camp.spec_path)
-    assert f"--launch-digest {rec['digest']}" in capsys.readouterr().out
+    assert f"digest {rec['digest']}" in capsys.readouterr().out
 
 
 def test_v23_h2_authorization_is_read_once_checked_against_one_sha_and_read_only(camp, capsys, monkeypatch):
@@ -33,7 +33,7 @@ def test_v23_h2_authorization_is_read_once_checked_against_one_sha_and_read_only
     assert camp.freeze(auth_sha=None)[0] == 1
     assert "--authorization-sha256" in capsys.readouterr().out
     assert camp.freeze(auth_sha="0" * 64)[0] == 1, "another file than the one the lead approved"
-    assert "not the expected" in capsys.readouterr().out
+    assert "not --authorization-sha256" in capsys.readouterr().out
     os.chmod(camp.auth_path, 0o640)
     assert camp.freeze(auth_sha=sha)[0] == 1 and "read-only, 0440 or stricter" in capsys.readouterr().out
     os.chmod(camp.auth_path, 0o400)
@@ -146,12 +146,11 @@ def test_v23_h6_parent_links_must_reach_the_intended_protected_complete_parents(
     assert "parent_sources[generator_particles] missing" in capsys.readouterr().out
 
 
-def test_v23_h6_carried_shards_must_tile_the_release():
-    names = [f"c.d.v23.truth.particles.events{a}-{a + 999}.parquet" for a in range(0, 11000, 1000)]
-    assert vc.tiling_problems("carried particles", names, 10240) == []
-    assert any("end at event 999" in x for x in vc.tiling_problems("carried particles", names[:1], 10240)), "one shard of eleven"
-    assert any("do not tile" in x for x in vc.tiling_problems("carried particles", names[:3] + names[4:], 10240))
-    assert vc.tiling_problems("carried particles", ["no_window.parquet"], 10)
+def test_v23_h6_a_production_freeze_carries_nothing(camp, capsys):
+    camp.spec["campaigns"][CAMP]["carried"] = ["particles"]
+    camp.write_spec()
+    assert camp.freeze()[0] == 1
+    assert "a production freeze carries no objects" in capsys.readouterr().out
 
 
 def test_v23_h6_worker_rechecks_protection_and_the_recorded_digest(camp, capsys):
