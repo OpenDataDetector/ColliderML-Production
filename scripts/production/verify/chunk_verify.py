@@ -1086,7 +1086,6 @@ def main(argv=None):
     tb.add_argument("--launch-digest", required=True)
     tb.add_argument("--launch-record", help="the frozen launch record (production): the frozen sample, the release "
                                             "extent and the reference manifest are taken from it")
-    tb.add_argument("--no-hash", action="store_true", help="test only: skip the input sha256 (the result then fails)")
     tb.add_argument("--workers", type=int, default=1, help="runs read in parallel processes (same result)")
     tb.add_argument("--out", required=True)
     tr = sub.add_parser("tracking-release", help="P5 over every released run, after production (tracking_release.json); "
@@ -1207,7 +1206,7 @@ def main(argv=None):
                       "launch_record": str(Path(a.launch_record).resolve()) if a.launch_record else None,
                       "truth_base": a.truth_base, "carried_frozen": frozen}
     elif a.cmd == "reduce":
-        paths = sorted(os.path.abspath(p) for p in glob.glob(a.summaries))   # the keys the controller expects
+        paths = sorted(os.path.realpath(p) for p in glob.glob(a.summaries))   # the keys the controller expects
         raw = {p: Path(p).read_bytes() for p in paths}      # one read: the bytes reduced are the bytes hashed
         S = [json.loads(raw[p]) for p in paths]
         out = reduce(S, a.release_events, a.chunk_size, a.pileup_mu)
@@ -1241,10 +1240,8 @@ def main(argv=None):
                     os.path.realpath(a.cand_version_dir) != os.path.realpath(cr["version_dir"]):
                 raise SystemExit("--ref-version-dir / --cand-version-dir are not the launch record's")
         r = tracking_bound(a.campaign, a.ref_version_dir, a.cand_version_dir, a.run_size, runs, a.release_events,
-                           hash_inputs=not a.no_hash, workers=a.workers, frozen_runs=frozen_runs)
-        if a.no_hash:
-            r.fail("inputs not hashed (--no-hash): not binding")
-        elif rec_tb is not None:
+                           hash_inputs=True, workers=a.workers, frozen_runs=frozen_runs)
+        if rec_tb is not None:
             for x in reference_manifest_problems(rec_tb, a.ref_version_dir, r.info.get("inputs") or {}):
                 r.fail(x)
         out = [r]

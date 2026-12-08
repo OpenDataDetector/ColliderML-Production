@@ -242,7 +242,7 @@ def links(cand, expected_events, objects=None) -> Result:
                 if bad:
                     r.fail(f"event {e}: simhit ids out of range ({ns}): {bad[:3]}")
         if "tracker_simhits" in g and pids is not None:
-            bad = [p for p in g["tracker_simhits"]["particle_id"] if p not in pids]
+            bad = [p for p in g["tracker_simhits"]["particle_id"] if p not in pids and p not in (None, 2**64 - 1)]   # no particle
             if bad:
                 r.fail(f"event {e}: simhit particle ids not in truth/particles: {bad[:3]}")
         for tobj in ("tracks", "truth_tracks"):

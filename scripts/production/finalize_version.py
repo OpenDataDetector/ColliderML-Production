@@ -48,9 +48,9 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts" / "postprocessing"))
 import run_provenance as rp  # noqa: E402
 
 GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles": "truth",
-         "particles_full": "truth", "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco",
+         "particles_full": "truth", "particles_completed": "truth", "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco",
          "calo_cells": "reco", "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}
-PUBLISHED = {"particles_full": "particles"}
+PUBLISHED = {"particles_full": "particles", "particles_completed": "particles"}
 
 
 def sha256(p):

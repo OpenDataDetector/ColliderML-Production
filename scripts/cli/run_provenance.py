@@ -374,9 +374,12 @@ def launch_record_error(config: dict, env=None) -> str | None:
         vs = [Path(b) / config["campaign"] / config["dataset"] / config["version"] for b in sorted(bases)]
     except (KeyError, TypeError):
         return None
-    prod = [v for v in vs if (v / ".provenance_required").exists() or under_production_root(v)]
-    if config.get("parquet_dir") and under_production_root(config["parquet_dir"]):
-        return f"parquet_dir {config['parquet_dir']} lies under a production root: refused (outputs stay in the version dir)"
+    # the version dir and the children a stage writes through (a runs/ link into production counts)
+    prod = [v for v in vs if (v / ".provenance_required").exists()
+            or any(under_production_root(v / x) for x in ("", "runs", "parquet", "configs", "geometry", "logs"))]
+    for k in ("parquet_dir", "debug_output_dir"):
+        if config.get(k) and under_production_root(config[k]):
+            return f"{k} {config[k]} lies under a production root: refused (outputs stay in the version dir)"
     if not prod:
         return None
     if len(vs) > 1:

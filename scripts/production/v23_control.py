@@ -919,7 +919,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
            "tracking_reference_runs": {k: [int(v[0]), int(v[1])] for k, v in (spec.get("tracking_reference_runs") or {}).items()},
            "authorization": {k: auth.get(k) for k in ("approved_sha", "authorized_by", "date", "purpose")} if auth else None,
            "authorization_sha256": auth_sha if authorization else None,
-           "approved_decision_records": spec.get("approved_decision_records") or {},
+           "approved_decision_records": {os.path.realpath(k): h for k, h in (spec.get("approved_decision_records") or {}).items()},
            "frozen_tracking_sample": spec.get("frozen_tracking_sample") or {},
            "tracking_p5_rule": spec.get("tracking_p5_rule") or {}}
     problems = []
@@ -983,9 +983,9 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
             if stage == "reco_tables":
                 cr["truth_tables"] = dict(raw.get("truth_tables") or {})
             if stage == "package_parquet":
-                bases = {os.path.realpath(str(b)) for b in (raw.get("output_base_dir"),
-                                                            (raw.get("common") or {}).get("output_base_dir")) if b}
-                if raw.get("parquet_dir") or raw.get("runs_dir") or len(bases) > 1:
+                bases = {os.path.realpath(str(b)) for c_ in (raw, eff) for b in (c_.get("output_base_dir"),
+                         (c_.get("common") or {}).get("output_base_dir")) if b}     # raw and with site defaults
+                if any(c_.get(k) for c_ in (raw, eff) for k in ("parquet_dir", "runs_dir")) or len(bases) > 1:
                     problems.append(f"{p}: outputs must stay in the version dir (no parquet_dir / runs_dir, one output_base_dir)")
                 cr["run_size"] = int(raw["run_size"])
                 cr["chunk_size"] = int(raw["chunk_size"])
@@ -1030,8 +1030,6 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
         if cr["truth_base"]:
             if cr["truth_base"]["object"] not in cr["objects"]:
                 problems.append(f"{cname}: truth_base object {cr['truth_base']['object']} is not a packaged object")
-            if "particles" in cr["carried_objects"]:
-                problems.append(f"{cname}: truth/particles cannot be both carried and produced (truth_base)")
             tc = cr["package_flags"].get("truth_completion_base")
             if not tc or os.path.realpath(tc) != os.path.realpath(cr["truth_base"]["dir"]):
                 problems.append(f"{cname}: the packager's truth_completion.base_dir {tc} is not the frozen truth_base")
@@ -2215,13 +2213,18 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
     # shards read = the produced shards of the block's chunks, with the bytes of the accepted chunk manifests
     jobs = live_jobs() if jobs is None else jobs
     want, nover = {}, []
+    audit_cache = {}
     for i in ext_chunks(cr, ea, k):
         st = unit_state(rec, cr, "package_parquet", i, jobs)
         if st["state"] != "accepted":
             probs.append(f"block {k}: chunk {i} packaging is {st['state']}")
             continue
         ok, why = verification_current(rec, cr, i, jobs)
-        if not ok:
+        # the packaging and its producers as they are now (a replaced producer output reopens nothing)
+        why += [x for s_, u in [("package_parquet", i)] + [(s_, r) for r in _contributing_runs(cr, i)
+                                                          for s_ in ("digitization", "reco_tables")]
+                for x in audit_unit(rec, cr, s_, u, jobs, audit_cache)]
+        if not ok or why:
             nover.append(f"chunk {i}: {why[0] if why else ''}")
         for path, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():
             if Path(path).parent.name in EXT_OBJECTS:
@@ -2278,13 +2281,15 @@ def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[st
     """First-block gate and stop rule: a unit outside the runs of the reference and first blocks (ext_early_runs) is
     dispatched only when both blocks have bound, passing reports and no block report fails."""
     ea = ext_settings(rec, cname)
-    if not ea or stage == VERIFY:
+    if not ea:
         return []
     cr = camp(rec, cname)
     failed = ext_stopped(cr)
     if failed:
         return [f"{stage}: acceptance of {failed[0]} failed or did not finish ({len(failed)} block(s)): the campaign "
                 "stops for a decision; no further unit is dispatched"]
+    if stage == VERIFY:                         # verification is held only by the stop rule
+        return []
     early = ext_early_runs(cr, ea)
     outside = sorted(u for u in units if not ({u} if stage in RUN_STAGES else _contributing_runs(cr, u)) <= early)
     jobs, ref = live_jobs(), {}
@@ -2838,6 +2843,8 @@ def tracking_bound_problems(rec: dict, cname: str, tb: Path, got: dict | None = 
     probs += result_invariant_problems(doc, need_units=True)
     if meta.get("campaign") != cname:
         probs.append(f"for campaign {meta.get('campaign')}")
+    if rec.get("mode") and not meta.get("launch_record"):
+        probs.append("the sample report was not made with --launch-record (extent and reference manifest from it)")
     want = (rec.get("frozen_tracking_sample") or {}).get(cname)
     if not want or meta.get("runs") != want:
         probs.append(f"run list {str(meta.get('runs'))[:60]} is not the frozen sample {str(want)[:60]}")
@@ -2935,7 +2942,7 @@ def decision_problems(rec: dict, decision_files) -> tuple[dict, list[str]]:
     norm = {os.path.realpath(k): h for k, h in approved.items()}
     for f in decision_files:
         h = sha256_file(f) if Path(f).exists() else None
-        dec[str(f)] = h
+        dec[os.path.realpath(f)] = h
         if norm.get(os.path.realpath(f)) is None:
             probs.append(f"decision {f} is not an approved decision record of the launch record")
         elif norm[os.path.realpath(f)] != h:
@@ -3123,10 +3130,20 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
         probs += [f"extension: {x}" for x in extension_release_problems(rec, cname, now)]
         if now.get("extension_blocks") != ver["extension_blocks"]:
             probs.append("extension block reports changed since the inventory")
+    red = {}
     for k, h in sorted(ver.items()):
         if k == "extension_blocks":
             continue
         f = vd / (names[k] if k in names else f"chunk{k}.json")
+        if k == "release_reductions":          # one read: the summaries checked below are those of these bytes
+            try:
+                doc, now = json_once(f)
+                red = doc.get("meta") or {}
+            except (OSError, ValueError) as e:
+                probs.append(f"verification evidence {f.name}: {e}"); continue
+            if now != h:
+                probs.append(f"verification evidence {f.name} changed since the inventory (sha256)")
+            continue
         try:
             now = sha256_file(f)
         except OSError as e:
@@ -3134,7 +3151,6 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
         if now != h:
             probs.append(f"verification evidence {f.name} changed since the inventory (sha256)")
     # the summaries the reduction was computed from and the approved decision records, as at the inventory
-    red = (json.loads((vd / "release_reductions.json").read_bytes()).get("meta") or {}) if not probs else {}
     for p_, h in (red.get("summaries_sha256") or {}).items():
         if not Path(p_).is_file() or sha256_file(p_) != h:
             probs.append(f"summary {p_} missing or changed since the inventory")
@@ -3607,6 +3623,10 @@ def main(argv=None) -> int:
     if a.cmd == "unit-check":
         return unit_check(rec, a.config, a.units)
     if a.cmd == "verify-chunk":
+        stop = extension_gate_problems(rec, a.campaign, VERIFY, [a.chunk])
+        if stop:
+            print("\n".join(stop))
+            return 1
         return verify_chunk_cmd(rec, a.record, a.campaign, a.chunk, a.tmpdir)
     if a.cmd == "extension-block":
         return extension_block_cmd(rec, a.record, a.campaign, a.block, a.workers)

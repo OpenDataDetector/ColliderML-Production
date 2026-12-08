@@ -112,6 +112,7 @@ def test_v23_medium_sample_binder_checks_the_population(mini, tmp_path, monkeypa
             res[sect][key] = val
         tb.write_text(json.dumps({"all_pass": True, "results": [res],
                                   "meta": {"campaign": "full_pileup", "runs": [0, 1], "launch_digest": "L" * 64,
+                                           "launch_record": "/x/launch.json",
                                            "verifier_sha256": {"a.py": "1" * 64}}}))
         return vc.tracking_bound_problems(rec, "full_pileup", tb)
     assert write() == []

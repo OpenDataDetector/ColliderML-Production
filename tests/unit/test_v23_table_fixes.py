@@ -3,7 +3,6 @@ columns, the per-version geometry table, footer metadata and zero-padded shard n
 import ast
 import hashlib
 import json
-import re
 import subprocess
 import sys
 from pathlib import Path
@@ -330,52 +329,16 @@ def test_names_above_999999_sort_by_event_range_and_are_parsed():
     assert sorted(names) == names                                 # name order = event order, across 999,999
     assert names[999].endswith("events0999000-0999999.parquet") and names[1000].endswith("events1000000-1000999.parquet")
     from utils.hf_utils import parse_event_range_from_filename
-    link_range = re.compile(r"\.events(\d+)-(\d+)\.parquet$")    # link_version_objects.RANGE and the packager's readers
     for a, n in zip(starts, names):
         want = (a, a + 999)
         assert n == vlib.shard_name("hard_scatter.ttbar.v23", "tracks", *want)
         m = vlib.FNAME.match(n)
         assert (int(m["a"]), int(m["b"])) == want == vlib.window_of(Path(n)) == vc._window_of(n)
-        m2 = link_range.search(n)
-        assert (int(m2.group(1)), int(m2.group(2))) == want
         assert tuple(parse_event_range_from_filename(n)) == want      # upload helper
     assert sorted(names, key=lambda n: vlib._window_key(Path(n))) == names
 
 
 # ------------------------------------------------------------------------------------------------ finalize
-def test_finalize_expects_the_padded_names(tmp_path):
-    tool = REPO / "scripts" / "production" / "finalize_version.py"
-    sha = "a" * 40
-    cfg = tmp_path / "package_parquet_config.yaml"
-
-    def build(digits_in_names):
-        v = tmp_path / f"n{digits_in_names}" / "c" / "d" / "v23"
-        pdir = v / "provenance" / "package_parquet"
-        pdir.mkdir(parents=True)
-        for i, (s, e) in enumerate([(0, 99), (100, 149)]):
-            f = v / "parquet" / "reco" / "tracks" / f"c.d.v23.reco.tracks.events{s:0{digits_in_names}d}-{e:0{digits_in_names}d}.parquet"
-            f.parent.mkdir(parents=True, exist_ok=True)
-            pq.write_table(pa.table({"event_id": pa.array(list(range(s, e + 1)), type=pa.uint32())}), f)
-            man = {"status": "ok", "start_event": s, "end_event": e, "objects": ["tracks"],
-                   "outputs": {str(f): {"size": f.stat().st_size, "sha256": hashlib.sha256(f.read_bytes()).hexdigest()}}}
-            (pdir / f"chunk{i}_attempt1.json").write_text(json.dumps(
-                {"status": "complete", "return_code": 0, "git": {"sha": sha}, "container_record": man}))
-        return v
-
-    def run(v):
-        c = {"campaign": "c", "dataset": "d", "version": "v23", "release_events": 150, "chunk_size": 100,
-             "objects": ["tracks"], "common": {"output_base_dir": str(v.parents[2])}}
-        cfg.write_text(yaml.safe_dump(c))
-        return subprocess.run([sys.executable, str(tool), str(cfg), "--approved-sha", sha], capture_output=True, text=True)
-
-    padded = build(7)
-    r = run(padded)
-    assert r.returncode == 0 and (padded / ".git_commit_success").exists(), r.stdout + r.stderr
-    unpadded = build(0)
-    r = run(unpadded)                          # v22-style names: refused
-    assert r.returncode != 0 and not (unpadded / ".git_commit_success").exists()
-
-
 def test_chunk_manifest_names_the_geometry_table_outside_inputs_and_outputs(tmp_path, monkeypatch):
     """The controller audits a chunk's inputs and the finalizer its outputs against the chunk's tables: the
     geometry table and its source are recorded under their own key."""

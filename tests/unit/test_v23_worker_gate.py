@@ -41,6 +41,9 @@ def test_v23_h4_writers_need_the_pinned_launch_record(tmp_path):
     assert "does not cover" in rp.launch_record_error(cfg, env=dict(env, **{rp.LAUNCH_DIGEST_ENV: other["digest"]}))
     (v / ".provenance_required").unlink()
     assert rp.launch_record_error(cfg, env={}) is None, "a rehearsal dir without the marker is not gated"
+    os.symlink("/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/x/runs", v / "runs")   # dangling, never followed
+    assert "written only under a frozen launch record" in rp.launch_record_error(cfg, env={}), "runs/ links into production"
+    (v / "runs").unlink()
     mixed = dict(cfg, output_base_dir="/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation")
     assert "differ" in rp.launch_record_error(mixed, env={}), "a second base under a production root is classified"
 

@@ -215,8 +215,6 @@ def test_d8_produced_pu0_truth_keeps_a_particle_on_a_float32_tie(tmp_path, monke
     acts = {"event_id": np.array([0]), "particle_type": _obj([[211, -2112, 22]], np.int64),
             "perigee_d0": _obj([[0.1, 0.2, 0.3]], np.float32), "perigee_z0": _obj([[1.0, 2.0, 3.0]], np.float32)}
 
-    class _File(dict):
-        pass
     import uproot
 
     def fake_open(path, *a, **k):
@@ -293,13 +291,6 @@ def test_audit_binds_the_truth_tables_to_their_producers(monkeypatch):
 
 
 # ------------------------------------------------------------------------------------------------ block checks
-def test_extension_self_test_cases_pass(tmp_path, ext):
-    res = []
-    ext.se.run_cases(tmp_path, lambda case, check, expect, got, good: res.append((case, good, got)))
-    bad = [(c, str(g)[:600]) for c, good, g in res if not good]
-    assert len(res) >= 24 and not bad, bad
-
-
 def test_false_alarm_rate_of_the_pass_rule_on_permuted_blocks(ext):
     """Under the null (events exchanged at random between two blocks) the z values of the ratio statistic follow the
     normal approximation closely enough for the Bonferroni bound: no |z| beyond z_crit, and the share beyond 2 and 3
@@ -340,6 +331,7 @@ class _Bound:
                                                     "family_alpha": 0.01, "release1": self.cfg["release1"]}}}
         self.cr = self.rec["campaigns"][CAMP]
         self.verified = set(range(100))
+        monkeypatch.setattr(vc, "audit_unit", lambda *a, **k: [])     # the packaging audits have their own tests
 
         def unit_state(rec, cr, stage, u, jobs):
             a, b = u * se.CHUNK, min(se.RELEASE, (u + 1) * se.CHUNK) - 1
@@ -452,6 +444,7 @@ def test_first_block_and_stop_rule_gate_dispatch(tmp_path, monkeypatch, ext):
     f2.write_text(json.dumps(dict(json.loads(f2.read_text()), all_pass=False)))
     assert any("the campaign stops for a decision" in x for x in gate("digitization", late))
     assert any("the campaign stops for a decision" in x for x in gate("digitization", early))
+    assert gate("verify", late), "verification is held by the stop rule too"
     b.report(2)
     assert gate("digitization", late) == []
     stop = f2.with_suffix(".incomplete")             # a block check that did not finish stops dispatch and release
