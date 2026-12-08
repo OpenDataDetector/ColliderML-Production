@@ -983,8 +983,10 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
             if stage == "reco_tables":
                 cr["truth_tables"] = dict(raw.get("truth_tables") or {})
             if stage == "package_parquet":
-                if raw.get("parquet_dir") or raw.get("runs_dir"):
-                    problems.append(f"{p}: parquet_dir / runs_dir overrides are refused (outputs stay in the version dir)")
+                bases = {os.path.realpath(str(b)) for b in (raw.get("output_base_dir"),
+                                                            (raw.get("common") or {}).get("output_base_dir")) if b}
+                if raw.get("parquet_dir") or raw.get("runs_dir") or len(bases) > 1:
+                    problems.append(f"{p}: outputs must stay in the version dir (no parquet_dir / runs_dir, one output_base_dir)")
                 cr["run_size"] = int(raw["run_size"])
                 cr["chunk_size"] = int(raw["chunk_size"])
                 cr["release_events"] = int(raw["release_events"])
@@ -2140,25 +2142,27 @@ def _ext_family_problems(k: int, results: list, ea: dict, nb: int, is_ref: bool,
         if not isinstance(th.get("z_crit"), float) or abs(th["z_crit"] - zc) > 1e-9:
             probs.append(f"block {k}: {r['check']} z_crit {th.get('z_crit')} is not {zc:.6f}")
         if is_ref:
-            if not isinstance(info.get("reference"), list) or len(info["reference"]) != nt or not info.get("populated"):
-                probs.append(f"block {k}: the reference table does not list its {nt} tests with one populated")
+            ref = info.get("reference") if isinstance(info.get("reference"), list) else []
+            ok = all(isinstance(x, dict) and isinstance(x.get("populated"), bool) for x in ref)
+            if not ok or len({(x["family"], x["name"]) for x in ref}) != nt or len(ref) != nt or \
+                    not 0 < info.get("populated") == sum(x["populated"] for x in ref):
+                probs.append(f"block {k}: the reference table does not list its {nt} distinct tests, some populated")
             continue
-        rows = info.get("tests") if isinstance(info.get("tests"), list) else []
+        rows = [x for x in (info.get("tests") or []) if isinstance(x, dict)]
         tested = [x for x in rows if x.get("status") in ("pass", "fail")]
         if len(tested) != r.get("expected"):
             probs.append(f"block {k}: {r['check']} counts {r.get('expected')} tests, lists {len(tested)}")
         if r["check"] == "extension_release1":
             rl = ea.get("release1")
             no_r1 = not rl or a >= rl["events"]           # from the frozen window, not from the report
-            skipped = [x for x in rows if x.get("status") == "no_release1_tables"]
-            if (info.get("no_release1_tables") is True) != no_r1 or (no_r1 and (tested or len(skipped) != len(rows))) \
-                    or (not no_r1 and (skipped or not tested)):
+            if (info.get("no_release1_tables") is True) != no_r1 or (not no_r1 and not tested):
                 probs.append(f"block {k}: the Release 1 family {'is tested' if no_r1 else 'is not tested'} though the "
                              f"block {'has no' if no_r1 else 'has'} Release 1 tables")
             n_r1 = 0 if no_r1 else max(0, min(b + 1, rl["events"]) - a) - sum(a <= e <= b for e in rl.get("missing_events") or [])
             if not no_r1 and info.get("events_with_release1") != n_r1:
                 probs.append(f"block {k}: {info.get('events_with_release1')} events paired with Release 1, expected {n_r1}")
-        if any((x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and abs(x["z"]) <= zc) for x in tested):
+        if any((x["status"] == "pass") is not (isinstance(x.get("z"), (int, float)) and not isinstance(x["z"], bool)
+                                               and abs(x["z"]) <= zc) for x in tested):
             probs.append(f"block {k}: a test row contradicts the pass rule")
         if r.get("pass") is True and any(x["status"] == "fail" for x in tested):
             probs.append(f"block {k}: {r['check']} passes with a failing test row")
@@ -2254,13 +2258,16 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
                 _ref["summary"], _ref["tests"] = {}, {}
         if _ref["probs"]:
             probs.append(f"block {k}: the reference block does not bind: {_ref['probs'][0]}")
-        rows = [x for r in results[1:] for x in (r.get("info") or {}).get("tests") or [] if isinstance(x, dict)]
-        keys = [(x.get("family"), x.get("name")) for x in rows]
-        if sorted(keys) != sorted(_ref["tests"]) or any((r.get("thresholds") or {}).get("n_tests") != len(_ref["tests"])
-                                                         for r in results[1:]) or any(
-                (x.get("status") == "not_populated") == _ref["tests"][key] for x, key in zip(rows, keys)
-                if key in _ref["tests"] and x.get("status") != "no_release1_tables"):
-            probs.append(f"block {k}: its tests are not the reference block's, each once, skipped only where unpopulated")
+        # every test of the reference block once, in its family, with the one status the frozen window and the
+        # reference allow: no_release1_tables beyond Release 1, not_populated where the reference is, else pass/fail
+        no_r1 = not ea.get("release1") or a >= ea["release1"]["events"]
+        rows = [(fam, x) for fam, r in zip(("population", "release1"), results[1:]) for x in (r.get("info") or {}).get("tests") or []]
+        allowed = lambda fam, x: ("no_release1_tables",) if fam == "release1" and no_r1 else \
+            ("pass", "fail") if _ref["tests"].get((fam, x.get("name"))) else ("not_populated",)
+        if not all(isinstance(x, dict) and x.get("family") == fam and x.get("status") in allowed(fam, x) for fam, x in rows) \
+                or sorted((x["family"], x.get("name")) for _, x in rows) != sorted(_ref["tests"]) \
+                or any((r.get("thresholds") or {}).get("n_tests") != len(_ref["tests"]) for r in results[1:]):
+            probs.append(f"block {k}: its tests are not the reference block's, each once, with the status it allows")
         rs = meta.get("reference_summary") or {}
         if not rs.get("sha256") or rs["sha256"] != _ref["summary"].get("sha256"):
             probs.append(f"block {k}: tested against another reference summary than the reference block's current one")
@@ -3128,12 +3135,13 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
             probs.append(f"verification evidence {f.name} changed since the inventory (sha256)")
     # the summaries the reduction was computed from and the approved decision records, as at the inventory
     red = (json.loads((vd / "release_reductions.json").read_bytes()).get("meta") or {}) if not probs else {}
-    for what, hashes in (("summary", red.get("summaries_sha256") or {}), ("decision record", man.get("decisions_sha256") or {})):
-        for p_, h in hashes.items():
-            if not Path(p_).is_file() or sha256_file(p_) != h:
-                probs.append(f"{what} {p_} missing or changed since the inventory")
-    if not man.get("decisions_sha256"):
-        probs.append("the manifest binds no decision record")
+    for p_, h in (red.get("summaries_sha256") or {}).items():
+        if not Path(p_).is_file() or sha256_file(p_) != h:
+            probs.append(f"summary {p_} missing or changed since the inventory")
+    dec, dprobs = decision_problems(rec, list(man.get("decisions_sha256") or []))
+    probs += [f"decision record: {x}" for x in dprobs]
+    if dec != (man.get("decisions_sha256") or {}):
+        probs.append("decision records changed since the inventory")
     if not probs and rec.get("require_tracking_bound", True):
         probs += [f"P5: {x}" for x in tracking_bound_problems(rec, cname, vd / "tracking_bound.json")]
     if not probs and rec.get("require_tracking_release", False):

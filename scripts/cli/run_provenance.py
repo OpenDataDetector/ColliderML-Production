@@ -366,15 +366,22 @@ def launch_record_digest(rec: dict) -> str:
 
 def launch_record_error(config: dict, env=None) -> str | None:
     """A production version dir is written only under the launch record named by COLLIDERML_LAUNCH_RECORD with the
-    pinned digest COLLIDERML_LAUNCH_DIGEST (both exported by dispatch), and the record must cover the dir."""
+    pinned digest COLLIDERML_LAUNCH_DIGEST (both exported by dispatch), and the record must cover the dir. Both
+    output bases (common.output_base_dir, output_base_dir) and a parquet_dir override are classified."""
     env = os.environ if env is None else env
     try:
-        base = (config.get("common") or {}).get("output_base_dir") or config.get("output_base_dir")
-        v = Path(base) / config["campaign"] / config["dataset"] / config["version"]
+        bases = {b for b in ((config.get("common") or {}).get("output_base_dir"), config.get("output_base_dir")) if b}
+        vs = [Path(b) / config["campaign"] / config["dataset"] / config["version"] for b in sorted(bases)]
     except (KeyError, TypeError):
         return None
-    if not ((v / ".provenance_required").exists() or under_production_root(v)):
+    prod = [v for v in vs if (v / ".provenance_required").exists() or under_production_root(v)]
+    if config.get("parquet_dir") and under_production_root(config["parquet_dir"]):
+        return f"parquet_dir {config['parquet_dir']} lies under a production root: refused (outputs stay in the version dir)"
+    if not prod:
         return None
+    if len(vs) > 1:
+        return f"output_base_dir and common.output_base_dir differ ({sorted(bases)}) for a production version; refusing"
+    v = prod[0]
     path, pin = env.get(LAUNCH_RECORD_ENV), env.get(LAUNCH_DIGEST_ENV)
     if not path or not pin:
         return (f"{v} is a production version dir: it is written only under a frozen launch record "

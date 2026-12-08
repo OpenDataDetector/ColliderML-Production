@@ -76,6 +76,7 @@ def test_v23_h11_publication_rechecks_the_evidence(mini, tmp_path):  # noqa: F81
     dec.write_text("approved")
     man = {"verification_sha256": {k: rp.sha256_file(vd / f) for k, f in names.items()},
            "decisions_sha256": {str(dec): rp.sha256_file(dec)}}
+    rec["approved_decision_records"] = dict(man["decisions_sha256"])
     assert vc.verification_receipt_problems(rec, "full_pileup", man) == []
     dec.write_text("edited after the inventory")
     assert any("decision record" in x and "changed" in x for x in vc.verification_receipt_problems(rec, "full_pileup", man))
