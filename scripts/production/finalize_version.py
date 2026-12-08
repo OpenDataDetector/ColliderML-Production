@@ -96,6 +96,15 @@ def main() -> int:
     if a.launch_record and a.campaign != c["campaign"]:
         print(f"--campaign {a.campaign} is not the config's campaign {c['campaign']}; refusing")
         return 1
+    if a.launch_record:                 # the pinned record covers this version, before any lock or .freeze
+        import v23_control as vc
+        rec = vc.load_record(a.launch_record, a.launch_digest)
+        pre = vc.record_pin_problems(rec, a.launch_record, a.launch_digest)
+        if os.path.realpath((rec["campaigns"].get(a.campaign) or {}).get("version_dir", "")) != os.path.realpath(vdir):
+            pre.append(f"the launch record's {a.campaign} version dir is not {vdir}")
+        if pre:
+            print("\n".join(pre) + "\nrefusing")
+            return 1
     freeze = vdir / ".freeze"
     ctl = rp.ControlLock(vdir, "finalize_version.py", timeout_s=float(os.environ.get("COLLIDERML_CONTROL_WAIT_S", "60")))
     if not ctl.acquire():

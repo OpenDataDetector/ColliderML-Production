@@ -346,6 +346,8 @@ def provenance_required_error(config: dict) -> str | None:
 
 # promotion journal (Codex re-review finding 5): <attempt dir>/promotion.json
 PRODUCTION_ROOTS = ("/global/cfs/cdirs/m4958/data/ColliderML",)
+# a version dir and the children the stages, the controller and run_stage write through (freeze and workers)
+VERSION_CHILDREN = ("", "runs", "parquet", "provenance", ".attempts", "logs", "configs", "geometry", "validation")
 LAUNCH_RECORD_ENV = "COLLIDERML_LAUNCH_RECORD"
 LAUNCH_DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"
 
@@ -376,7 +378,7 @@ def launch_record_error(config: dict, env=None) -> str | None:
         return None
     # the version dir and the children a stage writes through (a runs/ link into production counts)
     prod = [v for v in vs if (v / ".provenance_required").exists()
-            or any(under_production_root(v / x) for x in ("", "runs", "parquet", "configs", "geometry", "logs"))]
+            or any(under_production_root(v / x) for x in VERSION_CHILDREN)]
     for k in ("parquet_dir", "debug_output_dir"):
         if config.get(k) and under_production_root(config[k]):
             return f"{k} {config[k]} lies under a production root: refused (outputs stay in the version dir)"

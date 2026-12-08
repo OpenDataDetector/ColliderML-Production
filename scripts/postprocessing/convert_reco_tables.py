@@ -302,7 +302,9 @@ def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path
                 raise RuntimeError(f"{obj}: event_ids are not exactly 0..{native - 1}")
     truth = getattr(args, "truth_tables", None)
     if truth:
-        written.update(truth_tables(run_dir, args, truth, n_events if max_events < 0 else None))
+        if args.sim_input_file or max_events >= 0:     # truth is read from <run>/<sim_input_name>, every event
+            raise ValueError("truth_tables needs the run's own Geant4 file and every event (no --sim-input-file, no cap)")
+        written.update(truth_tables(run_dir, args, truth, n_events))
     return written
 
 

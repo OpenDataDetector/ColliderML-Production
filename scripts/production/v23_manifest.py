@@ -40,7 +40,7 @@ def manifest_digest(man: dict) -> str:
 
 def stat_entry(path) -> dict:
     st = os.stat(path)
-    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "mode": stat.S_IMODE(st.st_mode)}
+    return {"size": st.st_size, "mtime_ns": st.st_mtime_ns, "inode": st.st_ino, "mode": stat.S_IMODE(st.st_mode)}
 
 
 def hash_one(path: str) -> dict:
@@ -80,14 +80,15 @@ def read_journals(journal: str) -> dict:
 
 
 def current(entry: dict | None, path: str) -> bool:
-    """Is a journal or manifest entry still the file on disk (size and mtime)?"""
+    """Is a journal entry still the file on disk (size, mtime and inode: a replacement has another inode; the change
+    time is not compared because making the file read-only after hashing changes it)?"""
     if not entry or not entry.get("sha256"):
         return False
     try:
         now = stat_entry(path)
     except OSError:
         return False
-    return now["size"] == entry.get("size") and now["mtime_ns"] == entry.get("mtime_ns")
+    return all(now[k] == entry.get(k) for k in ("size", "mtime_ns", "inode"))
 
 
 def parse_shard(text: str | None) -> tuple[int, int]:

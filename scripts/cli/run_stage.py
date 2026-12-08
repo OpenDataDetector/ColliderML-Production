@@ -579,15 +579,6 @@ def main():
         if _err:
             logger.error(_err)
             sys.exit(7)
-    # under a launch record, the per-unit rule of the drivers (first-block hold, stop rule, upstream) also holds for
-    # a direct run_stage.py call
-    if os.environ.get(_rp.LAUNCH_RECORD_ENV) and args.run_list:
-        for _p in args.configs:
-            if subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "production" / "v23_control.py"),
-                               "unit-check", os.environ[_rp.LAUNCH_RECORD_ENV], "--config", str(_p),
-                               "--units", ",".join(map(str, args.run_list))]).returncode:
-                logger.error(f"unit-check refused {args.run_list} of {_p}")
-                sys.exit(7)
 
     # --- 2. Determine Software Repo Path and Perform Git Commit ---
     git_repo_path = cli_utils.get_git_root(Path(__file__).resolve())

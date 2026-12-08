@@ -332,6 +332,7 @@ class _Bound:
         self.cr = self.rec["campaigns"][CAMP]
         self.verified = set(range(100))
         monkeypatch.setattr(vc, "audit_unit", lambda *a, **k: [])     # the packaging audits have their own tests
+        monkeypatch.setattr(vc, "upstream_problems", lambda *a, **k: [])
 
         def unit_state(rec, cr, stage, u, jobs):
             a, b = u * se.CHUNK, min(se.RELEASE, (u + 1) * se.CHUNK) - 1

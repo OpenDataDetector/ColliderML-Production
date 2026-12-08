@@ -40,6 +40,7 @@ import datetime
 import glob
 import hashlib
 import json
+import math
 import os
 import re
 import socket
@@ -350,7 +351,7 @@ def rehearsal_relaxations(spec: dict) -> list[str]:
 def campaign_destinations(cr: dict) -> list[str]:
     """Every directory a campaign's stages, verification and release steps write into."""
     v = Path(cr.get("version_dir", ""))
-    out = [str(v)] + [str(v / x) for x in ("runs", "parquet", "provenance", ".attempts", "logs", "geometry")]
+    out = [str(v / x) for x in rp.VERSION_CHILDREN]
     out.append(str(cr.get("verification_dir") or v / "verification"))
     return out
 
@@ -1829,11 +1830,12 @@ def p5_evidence_problems(r0: dict, rule: str | None) -> list[str]:
     n = info.get("n_conclusive_p5_bins")
     if not isinstance(bins, list) or not bins or n != len(bins):
         return [f"conclusive P5 bins: {n!r} counted, {len(bins) if isinstance(bins, list) else 'no'} bin result(s) in the report"]
-    probs = []
+    probs = [] if len({str((b or {}).get("bin")) for b in bins}) == len(bins) else ["a conclusive P5 bin is listed twice"]
     for b in bins:
         lo, up = (b or {}).get("lower"), (b or {}).get("upper")
-        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in (lo, up)):
-            probs.append(f"P5 bin {(b or {}).get('bin')!r} without numeric bounds")
+        if not all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in (lo, up)) \
+                or not lo <= up or not (b or {}).get("bin"):
+            probs.append(f"P5 bin {(b or {}).get('bin')!r} without a label or finite, ordered bounds")
         elif rule == "production" and not lo > -0.002:
             probs.append(f"P5 bin {b.get('bin')!r}: lower bound {lo} fails the production rule")
         elif rule == "no_significant_loss" and not up >= 0:
@@ -1868,8 +1870,10 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
                  "vertex_truth_links"}
     if objs & RECO_TABLE_OBJECTS:
         mand |= {"released_endpoint", "pfo_track_kinematics"}
+    if objs & {"tracker_simhits", "tracks", "truth_tracks"}:
+        mand.add("time_units_window")
     if cr.get("truth_base"):
-        mand.add("source_manifest")
+        mand |= {"source_manifest"} | ({"truth_base_superset"} if cr["truth_base"].get("object") in objs else set())
     for m in sorted(mand):
         if m not in res:
             probs.append(f"mandatory check {m} absent")
@@ -2220,10 +2224,11 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
             probs.append(f"block {k}: chunk {i} packaging is {st['state']}")
             continue
         ok, why = verification_current(rec, cr, i, jobs)
-        # the packaging and its producers as they are now (a replaced producer output reopens nothing)
+        # the packaging and its producers as they are now: records (audits) and the files on disk (upstream)
         why += [x for s_, u in [("package_parquet", i)] + [(s_, r) for r in _contributing_runs(cr, i)
-                                                          for s_ in ("digitization", "reco_tables")]
+                                                          for s_ in ("digitization", "pandora_reco", "reco_tables")]
                 for x in audit_unit(rec, cr, s_, u, jobs, audit_cache)]
+        why += upstream_problems(rec, cr, "package_parquet", i, jobs, audit_cache)
         if not ok or why:
             nover.append(f"chunk {i}: {why[0] if why else ''}")
         for path, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():
@@ -2252,9 +2257,12 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
         _ref = {} if _ref is None else _ref
         if "probs" not in _ref:
             rk = ea["reference_block"]
-            _ref["probs"] = extension_block_problems(rec, cname, rk, None, jobs)
+            g = {}
+            _ref["probs"] = extension_block_problems(rec, cname, rk, g, jobs)
             try:
-                rdoc = json_once(ext_paths(cr, rk)[0])[0]
+                rdoc, rsha = json_once(ext_paths(cr, rk)[0])
+                if rsha != g.get("sha256"):     # the bytes used here are the bytes that bound
+                    _ref["probs"].append("the reference report changed while it was read")
                 _ref["summary"] = (rdoc.get("meta") or {}).get("summary") or {}
                 _ref["tests"] = {(x["family"], x["name"]): x["populated"] for x in rdoc["results"][1]["info"]["reference"]}
             except (OSError, ValueError, KeyError, IndexError, TypeError):
@@ -2547,11 +2555,13 @@ def geometry_problems(rec, cr, jobs) -> list[str]:
         return ["chunk 0 recorded no geometry table"] if need or files else []
     if files != [os.path.realpath(g["path"])] or sha256_file(g["path"]) != g["sha256"]:
         return [f"geometry/ is not exactly the table chunk 0 wrote ({g['path']})"]
-    d = unit_state(rec, cr, "digitization", 0, jobs)
-    src = [e for e in (d.get("rec") or {}).get("outputs") or [] if e.get("path") == "tracker_surfaces.csv"]
-    if not src or src[0].get("sha256") != g.get("source_sha256"):
+    def src(r):         # sha256 of the run's accepted tracker_surfaces.csv
+        d = unit_state(rec, cr, "digitization", r, jobs)
+        return next((e.get("sha256") for e in (d.get("rec") or {}).get("outputs") or [] if e.get("path") == "tracker_surfaces.csv"), None)
+    if src(0) is None or src(0) != g.get("source_sha256"):
         return ["the geometry table was not made from run 0's accepted tracker_surfaces.csv"]
-    return []
+    other = [r for r in units_of(cr, "digitization") if src(r) != g["source_sha256"]]
+    return [f"{len(other)} run(s) have another tracker_surfaces.csv than run 0 (one geometry per version), e.g. {other[0]}"] if other else []
 
 
 def release_problems(rec, cname, verification_dir, decision_files, jobs_n, finalized: bool = True) -> tuple[list, dict]:
@@ -2993,7 +3003,8 @@ def rehash(rec: dict, cname: str, workers: int) -> int:
     doc = {"schema": REHASH_SCHEMA, "campaign": cname, "launch_digest": rec["digest"], "n_files": len(want),
            "expected_sha256": hashlib.sha256(canonical(want)).hexdigest(), "mismatches": bad[:200],
            "n_mismatches": len(bad), "errors": res["errors"][:200], "all_match": bool(want) and not bad and not res["errors"],
-           "written_utc": datetime.datetime.utcnow().isoformat() + "Z"}
+           "written_utc": datetime.datetime.utcnow().isoformat() + "Z",
+           "stat": {f: [e.get("size"), e.get("mtime_ns"), e.get("inode")] for f, e in res["entries"].items() if f in want}}
     tmp = out_p.with_name(f".{out_p.name}.tmp")
     tmp.write_text(json.dumps(doc, indent=1, sort_keys=True) + "\n")
     journal.unlink(missing_ok=True)
@@ -3022,7 +3033,18 @@ def rehash_problems(rec: dict, cname: str, path: Path, got: dict | None = None) 
         probs.append("the re-hash found files that differ from the launch record")
     if doc.get("n_files") != len(want) or doc.get("expected_sha256") != hashlib.sha256(canonical(want)).hexdigest():
         probs.append("the re-hash covered another file set than the launch record's")
+    changed = [f for f in want if _stat3(f) != (doc.get("stat") or {}).get(f)]
+    if changed:                         # the files re-hashed are still those files, read-only
+        probs.append(f"{len(changed)} file(s) changed, replaced or made writable since the re-hash, e.g. {changed[0]}")
     return probs
+
+
+def _stat3(f) -> list | None:
+    try:
+        st = os.stat(f)
+    except OSError:
+        return None
+    return None if st.st_mode & 0o222 and rp.under_production_root(f) else [st.st_size, st.st_mtime_ns, st.st_ino]
 
 
 def release_inventory(rec, cname, out, verification_dir, decision_files, jobs_n) -> int:
@@ -3165,7 +3187,7 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
     return probs
 
 
-def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_n) -> int:
+def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_n, manifest_digest=None) -> int:
     """Publication as one transaction: the manifest bytes are read ONCE, checked (digest, campaign, launch record)
     and those bytes are published; the staging tree and the public files are rehashed against it; produced shards
     become read-only; an intent file next to the target is written before the hidden assembly directory exists, so
@@ -3179,6 +3201,8 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
     probs = release_preflight(rec, cname, published_root, min_free_inodes)
     if man.get("digest") != _manifest_digest(man):
         probs.append("manifest digest does not match its content")
+    if is_production_record(rec) and man.get("digest") != manifest_digest:
+        probs.append("a production publication needs --manifest-digest, the digest the inventory printed")
     if man.get("launch_record_digest") != rec["digest"] or man.get("campaign") != cname:
         probs.append(f"manifest is for {man.get('campaign')} / launch {str(man.get('launch_record_digest'))[:12]}")
     if not (v / rp.FREEZE).exists():
@@ -3445,6 +3469,7 @@ def main(argv=None) -> int:
     p.add_argument("--manifest"); p.add_argument("--verification-dir"); p.add_argument("--decision", action="append", default=[])
     p.add_argument("--remote-listing"); p.add_argument("--no-portal", action="store_true"); p.add_argument("--jobs", type=int, default=16)
     p.add_argument("--min-free-inodes", type=int, default=50000)
+    p.add_argument("--manifest-digest", help="publish: the manifest digest the inventory printed (production)")
     p = sub.add_parser("rehash", help="re-hash the inputs and reference tables against the record (resumable)")
     p.add_argument("record"); p.add_argument("--campaign", required=True); p.add_argument("--workers", type=int, default=64)
     for name, sp in sub.choices.items():
@@ -3455,9 +3480,9 @@ def main(argv=None) -> int:
     if a.cmd == "freeze":
         return freeze(a.spec, a.out, a.authorization, a.authorization_sha256, a.reference_manifest, a.input_manifest)
     rec = load_record(a.record, a.launch_digest)
-    pin_probs = record_pin_problems(rec, a.record, a.launch_digest)
-    if pin_probs:
-        print("\n".join(pin_probs + production_record_problems(rec)))
+    pin_probs = record_pin_problems(rec, a.record, a.launch_digest) + production_record_problems(rec)
+    if pin_probs:                       # every command, mutating ones (reconcile) included
+        print("\n".join(pin_probs))
         return 1
     if a.cmd == "rehash":
         probs = check(rec, images=False)
@@ -3638,7 +3663,8 @@ def main(argv=None) -> int:
         if a.step == "inventory":
             return release_inventory(rec, a.campaign, a.manifest, a.verification_dir, a.decision, a.jobs)
         if a.step == "publish":
-            return release_publish(rec, a.campaign, a.manifest, a.published_root, a.min_free_inodes, a.jobs)
+            return release_publish(rec, a.campaign, a.manifest, a.published_root, a.min_free_inodes, a.jobs,
+                                   a.manifest_digest)
         if a.step == "verify-bytes":
             return release_verify_bytes(rec, a.campaign, a.published_root, a.remote_listing, a.jobs, a.no_portal)
         return release_rollback(rec, a.campaign, a.published_root, a.jobs)
