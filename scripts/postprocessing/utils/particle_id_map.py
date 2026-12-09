@@ -153,11 +153,11 @@ class RunParticleMap:
     ``particles`` table and its ddsim edm4hep file."""
 
     def __init__(self, particles: pa.Table, sim_file: Path):
-        import uproot  # available in the stage container via setup_container_env.sh
+        from utils.jagged import open_tree
 
         ev = particles.column("event_id").to_numpy().astype(np.int64)
         n_entries = int(ev.max()) + 1 if len(ev) else 0
-        mc = uproot.open(sim_file)["events"].arrays(list(_MC_BRANCHES.values()) + [_MC_STATUS_BRANCH],
+        mc = open_tree(sim_file).arrays(list(_MC_BRANCHES.values()) + [_MC_STATUS_BRANCH],
                                                     entry_stop=n_entries, library="np")
         self.maps: dict[int, np.ndarray] = {}
         ambiguous = total = 0

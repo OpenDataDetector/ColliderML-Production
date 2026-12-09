@@ -54,10 +54,10 @@ from pathlib import Path
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-import uproot
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from utils.jagged import lists, nested_lists, offsets_of, open_tree, ranges  # noqa: E402
 from utils.particle_id_map import RunParticleMap  # noqa: E402
 
 logger = logging.getLogger("particles_full")
@@ -120,20 +120,28 @@ def load_config(args):
 
 
 def _links(begin, end, index):
-    """Per-particle lists of linked MCParticle indices (podio OneToMany relation)."""
-    return [index[b:e].astype(np.int64).tolist() for b, e in zip(begin, end)]
+    """The linked MCParticle indices of every particle (podio OneToMany relation): (all links in particle
+    order, number of links of each particle)."""
+    idx, counts = ranges(begin, end)
+    return index[idx].astype(np.int64), counts
 
 
 def interactions(parents: list[list[int]], n: int) -> np.ndarray:
+    """linked_interactions() of per-particle parent lists."""
+    return linked_interactions(np.fromiter((p for ps in parents for p in ps), dtype=np.int64),
+                               np.array([len(ps) for ps in parents], dtype=np.int64), n)
+
+
+def linked_interactions(parents: np.ndarray, counts: np.ndarray, n: int) -> np.ndarray:
     """Interaction number per particle: connected parts of the parent/daughter graph, numbered in the
-    order of their lowest particle index (so the interaction of particle 0 is 0).
+    order of their lowest particle index (so the interaction of particle 0 is 0). parents, counts: see _links.
 
     numpy only (v23 PU0 extension: the stage runs inside the reco image, which has no scipy): every particle
     starts with its own index as label, each link passes the lower label to both ends, and labels are followed
     to their own label, until nothing changes. The label is then the lowest index of the connected part. Equal
     to scipy.sparse.csgraph.connected_components on the same graph (tests/unit/test_generator_particles.py)."""
-    src = np.fromiter((i for i, ps in enumerate(parents) for _ in ps), dtype=np.int64)
-    dst = np.fromiter((p for ps in parents for p in ps), dtype=np.int64)
+    src = np.repeat(np.arange(len(counts), dtype=np.int64), counts)
+    dst = parents
     label = np.arange(n, dtype=np.int64)
     while len(src):
         low = np.minimum(label[src], label[dst])
@@ -171,11 +179,13 @@ def acts_columns(run_dir: Path, native_dir: str, sim_file: Path):
         return {}
     native = pa.concat_tables([pq.read_table(f) for f in files])
     pmap = RunParticleMap(native, sim_file)
-    d = native.select(["event_id", "pdg_id", "perigee_d0", "perigee_z0", "vertex_primary"]).to_pydict()
+    d = {"event_id": native.column("event_id").to_numpy()}
+    for c in ("pdg_id", "perigee_d0", "perigee_z0", "vertex_primary"):
+        d[c] = [None if row.values is None else row.values.to_numpy(zero_copy_only=False) for row in native.column(c)]
     root_file = run_dir / "particles.root"
     root = None
     if root_file.exists():
-        t = uproot.open(root_file)["particles"]
+        t = open_tree(root_file, "particles")
         r = t.arrays(["event_id", "particle_type", "perigee_d0", "perigee_z0"], library="np")
         root = {int(e): i for i, e in enumerate(r["event_id"])}
     else:
@@ -213,7 +223,7 @@ def convert_run(run_dir: Path, args) -> tuple[Path, int]:
     sim_file = run_dir / args.sim_input_name
     if not sim_file.exists():
         raise FileNotFoundError(sim_file)
-    tree = uproot.open(sim_file)["events"]
+    tree = open_tree(sim_file)
     stop = None if args.events < 0 else args.events
     # EDM4hep dropped MCParticle.colorFlow after the Release 1 simulations (the sw:pr-8 ddsim
     # writes none). color_a / color_b are then written as 0: no colour information. The
@@ -271,13 +281,16 @@ def convert_run(run_dir: Path, args) -> tuple[Path, int]:
             cols[k].append(f[k])
         cols["energy"].append(energy)
         cols["perigee_d0"].append(d0); cols["perigee_z0"].append(z0); cols["vertex_primary"].append(vp)
-        cols["parent_id"].append(np.array([p[0] if p else -1 for p in parents], dtype=np.int64))
+        first_parent = np.full(n, -1, dtype=np.int64)
+        has_parent = parents[1] > 0
+        first_parent[has_parent] = parents[0][(np.cumsum(parents[1]) - parents[1])[has_parent]]
+        cols["parent_id"].append(first_parent)
         cols["primary"].append(((ints["simulator_status"].astype(np.int64) >> CREATED_IN_SIMULATION_BIT) & 1) == 0)
         for k in INT_BRANCHES:
             cols[k].append(ints[k])
         cols["parent_ids"].append(parents); cols["daughter_ids"].append(daughters)
         if gen is not None:
-            inter = interactions(parents, n)
+            inter = linked_interactions(*parents, n)
             rows = generator_rows(ints["generator_status"], inter, args.generator_particles)
             gen["event_id"].append(e)
             gen["particle_id"].append(rows.astype(np.uint64))
@@ -288,8 +301,10 @@ def convert_run(run_dir: Path, args) -> tuple[Path, int]:
                 gen[k].append(f[k][rows])
             for k in ("generator_status", "color_a", "color_b"):
                 gen[k].append(ints[k][rows])
-            gen["parent_ids"].append([parents[i] for i in rows])
-            gen["daughter_ids"].append([daughters[i] for i in rows])
+            for k, (values, counts) in (("parent_ids", parents), ("daughter_ids", daughters)):
+                stop_ = np.cumsum(counts)
+                idx, kept = ranges((stop_ - counts)[rows], stop_[rows])
+                gen[k].append((values[idx], kept))
     if n_acts_missing:
         raise RuntimeError(f"{n_acts_missing} events missing from the perigee/vertex_primary source")
 
@@ -300,14 +315,28 @@ def convert_run(run_dir: Path, args) -> tuple[Path, int]:
              "parent_ids": pa.list_(pa.list_(pa.int64())), "daughter_ids": pa.list_(pa.list_(pa.int64()))}
     final = None
     if args.particles_full_table:
-        arrays = {k: pa.array(v, type=types.get(k, pa.list_(pa.float32()))) for k, v in cols.items()}
+        arrays = {k: _column(v, types.get(k, pa.list_(pa.float32()))) for k, v in cols.items()}
         final = write_table(pa.table(arrays), run_dir, OBJ, n_events)
     if gen is not None:
-        gtable = pa.table({k: pa.array(v, type=GEN_TYPES.get(k, pa.list_(pa.float32()))) for k, v in gen.items()})
+        gtable = pa.table({k: _column(v, GEN_TYPES.get(k, pa.list_(pa.float32()))) for k, v in gen.items()})
         gfinal = write_table(gtable, run_dir, GEN, n_events)
         logger.info("%s (%s): %d rows", gfinal, args.generator_particles, sum(len(r) for r in gen["particle_id"]))
         final = final or gfinal
     return final, n_events
+
+
+def _column(events: list, dtype: pa.DataType) -> pa.Array:
+    """One table column from its per-event parts: scalars, arrays (one list per event), or the (values, counts)
+    of _links (one list of lists per event)."""
+    if not pa.types.is_list(dtype):
+        return pa.array(events, type=dtype)
+    if not events:
+        return pa.array([], type=dtype)
+    if pa.types.is_list(dtype.value_type):
+        values, counts = (np.concatenate([e[i] for e in events]) for i in (0, 1))
+        return nested_lists(values, offsets_of(counts), offsets_of([len(e[1]) for e in events]),
+                            dtype.value_type.value_type).cast(dtype)
+    return lists(np.concatenate(events), offsets_of([len(e) for e in events]), dtype.value_type).cast(dtype)
 
 
 def write_table(table: pa.Table, run_dir: Path, obj: str, n_events: int) -> Path:

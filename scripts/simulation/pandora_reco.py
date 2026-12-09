@@ -88,6 +88,21 @@ def _remove_stale_outputs(output_dir, keep, n_parts, logger):
         p.unlink()
 
 
+# With event_tracks (config): the tracks file digi_and_reco writes with output_event_tracks.
+EVENT_TRACKS_NAME = "acts_tracks.root"
+EVENT_IO_OPTIONS = Path(__file__).resolve().parent / "k4run_event_io.py"
+
+
+def event_io_environment(env, config, tracks_file):
+    """k4run environment of the two-file input: the Geant4 file and the tracks file (image/event_io).
+    The plugin comes from the image, or from the directory event_io_dir names."""
+    env["K4ODD_EVENT_TRACKS_FILE"] = str(tracks_file)
+    d = getattr(config, "event_io_dir", None)
+    if d:
+        for var, sub in (("LD_LIBRARY_PATH", "k4/lib"), ("PYTHONPATH", "k4/python"), ("GAUDI_PLUGIN_PATH", "k4/lib")):
+            env[var] = ":".join(p for p in (str(Path(d) / sub), env.get(var, "")) if p)
+
+
 def run_pandora_reco(input_file, output_dir, config, logger):
     k4odd_base = os.environ.get("K4ODD_PATH")
     if not k4odd_base:
@@ -116,10 +131,19 @@ def run_pandora_reco(input_file, output_dir, config, logger):
     input_file = input_file.resolve()
     output_file = (output_dir / "reco_edm4hep.root").resolve()
 
+    tracks_file = None
+    if getattr(config, "event_tracks", False):
+        # The calorimeter hits and particles come from the Geant4 file, the tracks from their own file.
+        tracks_file = (output_dir / EVENT_TRACKS_NAME).resolve()
+        if not charged:
+            raise ValueError("event_tracks needs a track_collection")
+        if not tracks_file.exists():
+            raise FileNotFoundError(f"{tracks_file}: run the ACTS tracking step with output_event_tracks first")
+
     if charged:
         # Hard guard: refuse to run charged PF on an input without the track collection.
         # (Silently degrading to calo-only would produce wrong-looking PFOs downstream.)
-        dump = subprocess.run(["podio-dump", str(input_file)], capture_output=True, text=True)
+        dump = subprocess.run(["podio-dump", str(tracks_file or input_file)], capture_output=True, text=True)
         if track_collection not in dump.stdout:
             raise RuntimeError(
                 f"Input {input_file} has no '{track_collection}' collection - run the ACTS "
@@ -154,6 +178,9 @@ def run_pandora_reco(input_file, output_dir, config, logger):
             raise RuntimeError(f"preload_jemalloc set but {jemalloc} not found (image built before 2026-11-03?)")
         env["LD_PRELOAD"] = ":".join(p for p in (str(jemalloc), env.get("LD_PRELOAD", "")) if p)
 
+    if tracks_file:
+        event_io_environment(env, config, tracks_file)
+
     logger.info("Pandora particle-flow reconstruction (k4ODD)")
     logger.info(f"  Input:    {input_file}")
     logger.info(f"  Output:   {output_file}")
@@ -166,6 +193,8 @@ def run_pandora_reco(input_file, output_dir, config, logger):
                        "(correct physics, but ~5.7x slower at mu=200 than the pinned stack)")
 
     n_input = _count_entries(input_file)
+    if tracks_file and _count_entries(tracks_file) != n_input:
+        raise RuntimeError(f"{tracks_file} and {input_file} hold different numbers of events")
     n_events = n_input if not events or int(events) < 0 else min(int(events), n_input)
     n_proc = max(1, min(int(getattr(config, "processes", 1) or 1), n_events))
     bounds = [round(i * n_events / n_proc) for i in range(n_proc + 1)]
@@ -184,7 +213,7 @@ def run_pandora_reco(input_file, output_dir, config, logger):
         part = (work / "reco_part.root") if n_proc > 1 else output_file
         if part.exists():  # a part from an earlier attempt must not pass as this one's output
             part.unlink()
-        cmd = ["k4run", str(k4odd_script),
+        cmd = ["k4run", str(k4odd_script), *([str(EVENT_IO_OPTIONS)] if tracks_file else []),
                f"--inputFile={input_file}",
                f"--outputFile={part}",
                f"--events={count}",
@@ -343,6 +372,8 @@ def main():
             input_name = getattr(config, "input_name", None)
             if input_name:
                 input_file = output_dir / input_name
+            elif getattr(config, "event_tracks", False):
+                input_file = output_dir / "edm4hep.root"
             else:
                 tracked = output_dir / "sim_with_tracks.root"
                 input_file = tracked if tracked.exists() else output_dir / "edm4hep.root"

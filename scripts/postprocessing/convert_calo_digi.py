@@ -21,12 +21,11 @@ import logging
 import sys
 from pathlib import Path
 
-import awkward as ak
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-import uproot
 
+from utils.jagged import flat, lists, nested_lists, offsets_of, open_tree, ranges
 from utils.detector_enums import CALO_DETECTOR_CODES
 from utils.parquet_schemas import CALO_CELLS_PARQUET_TYPES
 
@@ -50,18 +49,6 @@ def detector_code(system: str, barrel: bool, z: np.ndarray) -> np.ndarray:
     return codes.astype(np.uint8)
 
 
-def ranges_to_flat_indices(begin: np.ndarray, end: np.ndarray):
-    """Vectorized [b0:e0)+[b1:e1)+... -> (flat_indices, counts)."""
-    counts = (end - begin).astype(np.int64)
-    total = int(counts.sum())
-    if total == 0:
-        return np.empty(0, dtype=np.int64), counts
-    # standard repeat/cumsum trick
-    starts = np.repeat(begin.astype(np.int64), counts)
-    offsets = np.arange(total) - np.repeat(np.cumsum(counts) - counts, counts)
-    return starts + offsets, counts
-
-
 def merge_per_particle(pid: np.ndarray, energy: np.ndarray, counts: np.ndarray):
     """Sum contributions of the same particle within each cell.
 
@@ -82,92 +69,123 @@ def merge_per_particle(pid: np.ndarray, energy: np.ndarray, counts: np.ndarray):
     return (uniq - cell_u * (int(pid.max()) + 1)).astype(np.uint64), summed.astype(np.float32), counts_m
 
 
-def process_events(tree, entry_start, entry_stop):
-    """Return a list of per-event row dicts (event_id filled by caller)."""
-    branches = {}
-    for digi, sim, link, _, _ in DIGI_COLLECTIONS:
-        for b in (f"{digi}/{digi}.cellID", f"{digi}/{digi}.energy", f"{digi}/{digi}.time",
-                  f"{digi}/{digi}.position.x", f"{digi}/{digi}.position.y", f"{digi}/{digi}.position.z",
-                  f"_{link}_from/_{link}_from.index", f"_{link}_to/_{link}_to.index",
-                  f"{sim}/{sim}.contributions_begin", f"{sim}/{sim}.contributions_end",
-                  f"{sim}Contributions/{sim}Contributions.energy",
-                  f"_{sim}Contributions_particle/_{sim}Contributions_particle.index"):
-            branches[b] = None
-    arrays = tree.arrays(list(branches), entry_start=entry_start, entry_stop=entry_stop)
-
-    n_events = len(arrays[f"{DIGI_COLLECTIONS[0][0]}/{DIGI_COLLECTIONS[0][0]}.cellID"])
-    rows = []
-    for ie in range(n_events):
-        cell_id, energy, x, y, z, t, det = [], [], [], [], [], [], []
-        c_pid, c_en = [], []
-        for digi, sim, link, system, barrel in DIGI_COLLECTIONS:
-            g = lambda name, coll: np.asarray(arrays[f"{coll}/{coll}.{name}"][ie])
-            gl = lambda side: np.asarray(arrays[f"_{link}_{side}/_{link}_{side}.index"][ie])
-            de = g("energy", digi)
-            if len(de) == 0:
-                continue
-            dz = g("position.z", digi).astype(np.float32)
-            cell_id.append(g("cellID", digi).astype(np.uint64))
-            energy.append(de.astype(np.float32))
-            x.append(g("position.x", digi).astype(np.float32))
-            y.append(g("position.y", digi).astype(np.float32))
-            z.append(dz)
-            t.append(g("time", digi).astype(np.float32))
-            det.append(detector_code(system, barrel, dz))
-
-            # digi -> sim hit index (one link per digi hit; default -1 = no link)
-            sim_for_digi = np.full(len(de), -1, dtype=np.int64)
-            sim_for_digi[gl("from")] = gl("to")
-
-            cb = g("contributions_begin", sim).astype(np.int64)
-            ce = g("contributions_end", sim).astype(np.int64)
-            ce_d = np.where(sim_for_digi >= 0, ce[sim_for_digi], 0)
-            cb_d = np.where(sim_for_digi >= 0, cb[sim_for_digi], 0)
-            flat_idx, counts = ranges_to_flat_indices(cb_d, ce_d)
-            contrib_en = np.asarray(arrays[f"{sim}Contributions/{sim}Contributions.energy"][ie])
-            contrib_pid = np.asarray(
-                arrays[f"_{sim}Contributions_particle/_{sim}Contributions_particle.index"][ie])
-            pid_m, en_m, counts_m = merge_per_particle(
-                contrib_pid[flat_idx], contrib_en[flat_idx], counts)
-            c_pid.append(ak.unflatten(pid_m, counts_m))
-            c_en.append(ak.unflatten(en_m, counts_m))
-
-        cat = lambda parts, dt: np.concatenate(parts).astype(dt) if parts else np.empty(0, dtype=dt)
-        rows.append({
-            "detector": cat(det, np.uint8),
-            "cell_id": cat(cell_id, np.uint64),
-            "energy": cat(energy, np.float32),
-            "x": cat(x, np.float32), "y": cat(y, np.float32), "z": cat(z, np.float32),
-            "time": cat(t, np.float32),
-            "contrib_particle_ids": ak.concatenate(c_pid).to_list() if c_pid else [],
-            "contrib_energies": ak.concatenate(c_en).to_list() if c_en else [],
-        })
-    return rows
+def digi_branches() -> list[str]:
+    out = []
+    for digi, _, link, _, _ in DIGI_COLLECTIONS:
+        out += [f"{digi}/{digi}.{v}" for v in ("cellID", "energy", "time", "position.x", "position.y", "position.z")]
+        out += [f"_{link}_from/_{link}_from.index", f"_{link}_to/_{link}_to.index"]
+    return out
 
 
-def convert_file(input_path: Path, output_path: Path, max_events: int = -1,
-                 event_id_offset: int = 0, chunk: int = 200, event_ids=None) -> int:
-    """event_ids: optional per-entry event ids (e.g. the ddsim file position recovered
+def sim_branches() -> list[str]:
+    out = []
+    for _, sim, _, _, _ in DIGI_COLLECTIONS:
+        out += [f"{sim}/{sim}.contributions_begin", f"{sim}/{sim}.contributions_end",
+                f"{sim}Contributions/{sim}Contributions.energy",
+                f"_{sim}Contributions_particle/_{sim}Contributions_particle.index"]
+    return out
+
+
+def read_entries(tree, branches, entries: np.ndarray):
+    """The branches for the given entries, in that order (one read when the entries are consecutive)."""
+    lo, hi = int(entries.min()), int(entries.max()) + 1
+    arrays = tree.arrays(branches, entry_start=lo, entry_stop=hi)
+    if np.array_equal(entries, np.arange(lo, hi)):
+        return arrays
+    return arrays[entries - lo]
+
+
+def cells_of(digi_arrays, sim_arrays, n_events: int) -> dict[str, pa.Array]:
+    """The calo_cells columns (without event_id) of n_events events: one list entry per digitised cell, the four
+    collections of an event one after the other in the order of DIGI_COLLECTIONS."""
+    names = ("cell_id", "energy", "x", "y", "z", "time")
+    branch = dict(zip(names, ("cellID", "energy", "position.x", "position.y", "position.z", "time")))
+    parts = {k: [] for k in (*names, "detector", "event", "n_contrib", "pid", "en")}
+    for digi, sim, link, system, barrel in DIGI_COLLECTIONS:
+        values = {k: flat(digi_arrays[f"{digi}/{digi}.{b}"]) for k, b in branch.items()}
+        digi_off = values["energy"][1]
+        n_cells = int(digi_off[-1])
+        if n_cells == 0:
+            continue
+        event = np.repeat(np.arange(n_events), np.diff(digi_off))
+        # digi -> sim hit (one link per digi hit; -1 = no link), as positions in the arrays of all events
+        l_from, l_off = flat(digi_arrays[f"_{link}_from/_{link}_from.index"])
+        l_to, _ = flat(digi_arrays[f"_{link}_to/_{link}_to.index"])
+        l_event = np.repeat(np.arange(n_events), np.diff(l_off))
+        begin, sim_off = flat(sim_arrays[f"{sim}/{sim}.contributions_begin"])
+        end, _ = flat(sim_arrays[f"{sim}/{sim}.contributions_end"])
+        c_en, c_off = flat(sim_arrays[f"{sim}Contributions/{sim}Contributions.energy"])
+        c_pid, _ = flat(sim_arrays[f"_{sim}Contributions_particle/_{sim}Contributions_particle.index"])
+        if len(l_to) and not (np.all(l_to >= 0) and np.all(l_to < np.diff(sim_off)[l_event])):
+            raise RuntimeError(f"{link}: a link points outside {sim} of its event")
+        sim_for_digi = np.full(n_cells, -1, dtype=np.int64)
+        sim_for_digi[digi_off[l_event] + l_from] = sim_off[l_event] + l_to
+        linked = sim_for_digi >= 0
+        first = np.zeros(n_cells, dtype=np.int64)
+        last = np.zeros(n_cells, dtype=np.int64)
+        first[linked] = c_off[event[linked]] + begin[sim_for_digi[linked]]
+        last[linked] = c_off[event[linked]] + end[sim_for_digi[linked]]
+        idx, counts = ranges(first, last)
+        pid, en, counts = merge_per_particle(c_pid[idx], c_en[idx], counts)
+        for k in names:
+            parts[k].append(values[k][0])
+        parts["detector"].append(detector_code(system, barrel, values["z"][0].astype(np.float32)))
+        parts["event"].append(event)
+        parts["n_contrib"].append(counts); parts["pid"].append(pid); parts["en"].append(en)
+
+    cat = lambda k, dt: np.concatenate(parts[k]).astype(dt) if parts[k] else np.empty(0, dtype=dt)
+    event = cat("event", np.int64)
+    order = np.argsort(event, kind="stable")     # event by event, collections and cells in their order
+    off = offsets_of(np.bincount(event, minlength=n_events))
+    counts = cat("n_contrib", np.int64)
+    start = np.cumsum(counts) - counts
+    idx, counts = ranges(start[order], (start + counts)[order])
+    inner = offsets_of(counts)
+    types = {"cell_id": np.uint64, "energy": np.float32, "x": np.float32, "y": np.float32, "z": np.float32,
+             "time": np.float32, "detector": np.uint8}
+    cols = {k: lists(cat(k, dt)[order], off, pa.from_numpy_dtype(dt)) for k, dt in types.items()}
+    cols["contrib_particle_ids"] = nested_lists(cat("pid", np.uint64)[idx], inner, off, pa.uint64())
+    cols["contrib_energies"] = nested_lists(cat("en", np.float32)[idx], inner, off, pa.float32())
+    return cols
+
+
+def convert_table(input_path: Path, max_events: int = -1, event_id_offset: int = 0, chunk: int = 200,
+                  event_ids=None, sim_file: Path | None = None) -> pa.Table:
+    """The calo_cells table of one file.
+
+    event_ids: optional per-entry event ids (e.g. the ddsim file position recovered
     through EventHeader.eventNumber, see convert_reco_tables.py); when given it replaces
-    the positional event_id_offset + entry numbering."""
-    tree = uproot.open(input_path)["events"]
+    the positional event_id_offset + entry numbering.
+
+    The simulated hits and their contributions are read from input_path when it holds them, else from sim_file
+    (the Geant4 file), whose entry event_ids[i] is the event of entry i (pandora_reco with event_tracks)."""
+    tree = open_tree(input_path)
     n = tree.num_entries if max_events < 0 else min(max_events, tree.num_entries)
+    sim_tree = tree
+    if DIGI_COLLECTIONS[0][1] not in {k.split(";")[0] for k in tree.keys(recursive=False)}:
+        if sim_file is None or event_ids is None:
+            raise RuntimeError(f"{input_path} holds no simulated hits: the Geant4 file and the event ids are needed")
+        sim_tree = open_tree(sim_file)
     schema = pa.schema(CALO_CELLS_PARQUET_TYPES)
-    writer = pq.ParquetWriter(output_path, schema, compression="zstd")
-    written = 0
+    tables = []
     for start in range(0, n, chunk):
         stop = min(start + chunk, n)
-        rows = process_events(tree, start, stop)
-        table = {k: [] for k in CALO_CELLS_PARQUET_TYPES}
-        for i, r in enumerate(rows):
-            table["event_id"].append(np.uint32(event_ids[start + i] if event_ids is not None else event_id_offset + start + i))
-            for k, v in r.items():
-                table[k].append(v.tolist() if isinstance(v, np.ndarray) else v)
-        writer.write_table(pa.table(table, schema=schema))
-        written += len(rows)
+        ids = np.asarray(event_ids[start:stop]) if event_ids is not None else event_id_offset + np.arange(start, stop)
+        digi_arrays = tree.arrays(digi_branches(), entry_start=start, entry_stop=stop)
+        sim_arrays = (tree.arrays(sim_branches(), entry_start=start, entry_stop=stop) if sim_tree is tree
+                      else read_entries(sim_tree, sim_branches(), ids))
+        cols = cells_of(digi_arrays, sim_arrays, stop - start)
+        cols["event_id"] = pa.array(ids.astype(np.uint32))
+        tables.append(pa.table([cols[k].cast(t) for k, t in CALO_CELLS_PARQUET_TYPES.items()], schema=schema))
         logger.info("calo_digi: %s events %d-%d", input_path.name, start, stop - 1)
-    writer.close()
-    return written
+    return pa.concat_tables(tables) if tables else schema.empty_table()
+
+
+def convert_file(input_path: Path, output_path: Path, *args, **kwargs) -> int:
+    """convert_table, written to output_path."""
+    table = convert_table(input_path, *args, **kwargs)
+    pq.write_table(table, output_path, compression="zstd")
+    return table.num_rows
 
 
 def main():

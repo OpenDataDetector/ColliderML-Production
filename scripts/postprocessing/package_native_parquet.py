@@ -193,11 +193,11 @@ def _attach_covariance(table: pa.Table, run_dir: Path, obj: str, strict: bool = 
     if not path.exists():
         logger.warning("%s: %s missing, packaging %s without covariance", run_dir.name, src, obj)
         return table
-    import uproot  # available in the stage container via setup_container_env.sh
+    from utils.jagged import open_tree
 
     branches = (["event_nr", "track_nr"] + [b for _, b in COV_COLUMNS]
                 + [b for _, b, _ in QUALITY_COLUMNS])
-    tree = uproot.open(path)["tracksummary"]
+    tree = open_tree(path, "tracksummary")
     have = set(tree.keys())
     missing = [b for b in branches if b not in have]
     if missing:
@@ -380,10 +380,10 @@ _VERTEX_I32 = [
 
 
 def vertices_from_root(path: Path) -> pa.Table:
-    import uproot  # available in the stage container via setup_container_env.sh
+    from utils.jagged import open_tree
 
     branches = ["event_nr", "nRecoVtx", "recoVertexClassification"] + [b for _, b in _VERTEX_F32 + _VERTEX_I32]
-    tree = uproot.open(path)["vertexing"]
+    tree = open_tree(path, "vertexing")
     missing = [b for b in branches if b not in set(tree.keys())]
     if missing:
         raise RuntimeError(f"{path}: vertexing tree lacks {missing}")
@@ -449,7 +449,7 @@ def attach_vertex_links(table: pa.Table, run_dir: Path, abs_run: int, run_size: 
         g = e + abs_run * run_size
         if g not in released or e not in si:
             raise RuntimeError(f"{run_dir}: event {e} (global {g}) missing in released truth/particles or simhits")
-        s_ = {c: sim_remapped.column(c)[si[e]].as_py() for c in ("particle_id", "volume_id", "layer_id")}
+        s_ = {c: _row(sim_remapped.column(c)[si[e]]) for c in ("particle_id", "volume_id", "layer_id")}
         truth = vl.interactions(released[g], s_)
         tz = {t["id"]: t["z"] for t in truth}
         reco = [{"x": x[k], "y": y[k], "z": z[k], "sum_pt2": spt[k]} for k in range(len(z))]
@@ -490,11 +490,19 @@ def released_particles(truth_dir: Path, start_event: int, end_event: int) -> tup
 
 def released_from_table(table: pa.Table) -> dict:
     """released_particles() from an in-memory truth table (global event ids)."""
-    out = {}
     ev = table.column("event_id").to_numpy().astype(np.int64)
-    for i, e in enumerate(ev):
-        out[int(e)] = {c: table.column(c)[i].as_py() for c in RELEASED_COLS[1:]}
+    out = {int(e): {} for e in ev}
+    for c in RELEASED_COLS[1:]:
+        for e, row in zip(ev, table.column(c)):
+            out[int(e)][c] = _row(row)
     return out
+
+
+def _row(row: pa.ListScalar) -> np.ndarray:
+    """One list entry as an array, without a Python object per value."""
+    if row.values is None or row.values.null_count:
+        raise RuntimeError("missing values in a released truth/particles row")
+    return row.values.to_numpy(zero_copy_only=False)
 
 
 def _base_shards(base_dir: Path, lo: int, hi: int) -> list[Path]:

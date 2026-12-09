@@ -69,12 +69,12 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow.parquet as pq
-import uproot
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from convert_calo_digi import convert_file as convert_calo_cells  # noqa: E402
-from convert_pfos import convert_file as convert_pfos_and_clusters  # noqa: E402
+from convert_calo_digi import convert_table as calo_cells_table  # noqa: E402
+from convert_pfos import convert_tables as pfo_and_cluster_tables  # noqa: E402
+from utils.jagged import open_tree  # noqa: E402
 
 ALL_OBJECTS = ("calo_cells", "calo_clusters", "pfos")
 DEFAULT_RECO_INPUT = "reco_edm4hep.root"
@@ -136,16 +136,16 @@ def load_config(args: argparse.Namespace) -> argparse.Namespace:
 
 
 def _event_numbers(path: Path, max_events: int = -1):
-    tree = uproot.open(path)["events"]
+    tree = open_tree(path)
     stop = None if max_events is None or max_events < 0 else max_events
     arr = tree["EventHeader/EventHeader.eventNumber"].array(entry_stop=stop, library="np")
     return np.asarray([int(x[0]) for x in arr])
 
 
-def ddsim_positions(reco_file: Path, sim_file: Path, max_events: int = -1) -> np.ndarray:
+def ddsim_positions(reco_file: Path, sim_file: Path, max_events: int = -1, sim_en=None) -> np.ndarray:
     """event_id for each reco entry = position of the same EventHeader.eventNumber
-    in the ddsim file (what the ACTS-native tables use)."""
-    sim_en = _event_numbers(sim_file)
+    in the ddsim file (what the ACTS-native tables use). sim_en: that file's event numbers, if already read."""
+    sim_en = _event_numbers(sim_file) if sim_en is None else sim_en
     if len(set(sim_en.tolist())) != len(sim_en):
         raise RuntimeError(f"{sim_file}: EventHeader.eventNumber is not unique; cannot map events")
     pos_of = {int(e): i for i, e in enumerate(sim_en)}
@@ -186,7 +186,7 @@ def resolve_inputs(run_dir: Path, args: argparse.Namespace) -> dict[str, Path]:
         inputs[obj] = src
 
     for src in set(inputs.values()):
-        keys = set(k.split(";")[0] for k in uproot.open(src)["events"].keys())
+        keys = set(k.split(";")[0] for k in open_tree(src).keys())
         for obj, path in inputs.items():
             if path == src and REQUIRED_KEY[obj] not in keys:
                 raise RuntimeError(
@@ -221,35 +221,26 @@ def _convert_sources(srcs: list[Path], sim_file: Path, max_events: int, run_dir:
     EventHeader.eventNumber) and write one parquet file per object, rows sorted by event_id."""
     import pyarrow as pa
 
-    pieces: dict[str, list[Path]] = {o: [] for o in want}
-    total = 0
-    for k, src in enumerate(srcs):
-        ids = ddsim_positions(src, sim_file, max_events if len(srcs) == 1 else -1)
+    pieces: dict[str, list[pa.Table]] = {o: [] for o in want}
+    sim_en = _event_numbers(sim_file)
+    for src in srcs:
+        limit = max_events if len(srcs) == 1 else -1
+        ids = ddsim_positions(src, sim_file, limit, sim_en)
         logger.info("%s: %d entries mapped to ddsim positions (first %s)", src.name, len(ids), ids[:6].tolist())
         if "calo_cells" in want:
-            _, tmp = _atomic_target(run_dir, "calo_cells")
-            part = tmp.with_name(f".calo_cells.part{k:03d}.parquet")
-            convert_calo_cells(src, part, max_events if len(srcs) == 1 else -1, 0, event_ids=ids)
-            pieces["calo_cells"].append(part)
+            pieces["calo_cells"].append(calo_cells_table(src, limit, event_ids=ids, sim_file=sim_file))
         if want & {"pfos", "calo_clusters"}:
-            _, ptmp = _atomic_target(run_dir, "pfos")
-            _, ctmp = _atomic_target(run_dir, "calo_clusters")
-            pp, cp = ptmp.with_name(f".pfos.part{k:03d}.parquet"), ctmp.with_name(f".calo_clusters.part{k:03d}.parquet")
-            convert_pfos_and_clusters(src, pp, cp, max_events if len(srcs) == 1 else -1, 0, event_ids=ids)
-            for obj, f in (("pfos", pp), ("calo_clusters", cp)):
+            for obj, table in zip(("pfos", "calo_clusters"), pfo_and_cluster_tables(src, limit, event_ids=ids)):
                 if obj in want:
-                    pieces[obj].append(f)
-                else:
-                    f.unlink()
-        total += len(ids)
+                    pieces[obj].append(table)
 
     written: dict[str, tuple[Path, int]] = {}
-    for obj, files in pieces.items():
+    for obj, tables in pieces.items():
         out_dir, tmp = _atomic_target(run_dir, obj)
-        table = pa.concat_tables([pq.read_table(f) for f in files])
-        table = table.sort_by("event_id")
-        for f in files:
-            f.unlink()
+        table = pa.concat_tables(tables)
+        ev = table.column("event_id").to_numpy()
+        if np.any(ev[1:] < ev[:-1]):
+            table = table.sort_by("event_id")
         ev = table.column("event_id").to_numpy()
         if len(np.unique(ev)) != len(ev):
             # Two slices holding the same event would otherwise pass the row-count guard
@@ -274,7 +265,7 @@ def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path
             raise RuntimeError("an event cap (events >= 0) is not supported with Pandora slice files; "
                                "slices already hold exactly the reconstructed events")
         logger.info("reading %d Pandora slice files from %s", len(parts), run_dir / "reco_parts")
-        keys = set(k.split(";")[0] for k in uproot.open(parts[0])["events"].keys())
+        keys = set(k.split(";")[0] for k in open_tree(parts[0]).keys())
         for obj in args.objects:
             if REQUIRED_KEY[obj] not in keys:
                 raise RuntimeError(f"{obj}: {parts[0].name} has no '{REQUIRED_KEY[obj]}' branch")
