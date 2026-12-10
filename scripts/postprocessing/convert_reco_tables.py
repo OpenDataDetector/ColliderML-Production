@@ -67,8 +67,8 @@ import sys
 import traceback
 from pathlib import Path
 
-# numpy asks the kernel for huge pages (MADV_HUGEPAGE) for every array above 4 MiB. With a full page cache the kernel then
-# compacts memory while the process waits: 162 to 171 s of system time per run of 1,024 events instead of 17 s
+# numpy asks the kernel for huge pages (MADV_HUGEPAGE) for large arrays, from 4 MiB. With much of the memory in the page cache the
+# kernel may then reclaim or compact memory while the process waits: 162 to 171 s of system time per run of 1,024 events instead of 17 s
 # (Geant5, docs/benchmarks/tables_waiting.md). numpy reads this variable when it is imported.
 os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
 
