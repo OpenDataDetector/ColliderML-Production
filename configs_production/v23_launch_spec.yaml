@@ -4,7 +4,11 @@
 # freeze requires clean):
 #   python scripts/production/v23_control.py freeze configs_production/v23_launch_spec.yaml \
 #       --authorization /global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_authorization.json \
+#       --authorization-sha256 <sha256 of that file, from the lead> \
+#       --reference-manifest <v23_manifest.py seal --kind reference> --input-manifest <... --kind inputs> \
 #       --out /global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_launch_record.json
+#   The authorization file is mode 0440 or stricter and is read once. freeze prints the record digest: every later
+#   command takes it as --launch-digest (or COLLIDERML_LAUNCH_DIGEST); dispatch passes it on to the workers.
 #   authorization: {"approved_sha": "<40 hex>", "authorized_by": "...", "date": "...",
 #                   "purpose": "production",          # or "dry_run": every check, nothing written
 #                   "launch_spec": {"path": "configs_production/v23_launch_spec.yaml", "sha256": "<sha256 of this file>"},
@@ -14,7 +18,7 @@
 # authorization, refuses the rehearsal-only keys (unit_ranges, require_protected_parents false, accepted_shas,
 # require_tracking_bound false, require_tracking_release not true), and resolves relative paths against the
 # repository root.
-decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); production after sign-off"
+decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); 2026-12-06: PU0 extension to all 1,000 runs with block acceptance (decisions 4a, 6, 11a); production after sign-off"
 approved_sha: FILL_AT_SIGN_OFF   # not used with --authorization (the authorization file names the commit)
 approved_ref: origin/release/v23
 approved_remote: https://github.com/OpenDataDetector/ColliderML-Production
@@ -24,11 +28,13 @@ retry_allowance: 0.15
 rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTION_PLAN_v3 section 6): wave wall / units per wave;
                                # PU200 tracking at sigmaScattering 5 = the measured ctl rate (r4)
   full_pileup: {digitization: 0.0248, pandora_reco: 0.0350, reco_tables: 0.0118, package_parquet: 0.0100, verify: 0.0300}
-  hard_scatter: {digitization: 0.0312, pandora_reco: 0.0154, reco_tables: 0.0152, package_parquet: 0.0046, verify: 0.0150}
+  # PU0: measured on 40 runs of the merged code, 2026-12-06 (testbed/v23_plan/r10/extension/PLAN.md)
+  hard_scatter: {digitization: 0.0244, pandora_reco: 0.0167, reco_tables: 0.0128, package_parquet: 0.0035, verify: 0.0113}
 required_image_ids:            # freeze refuses an image tag that resolves to another id
-  localhost/colliderml/sw:pr-8-vtxlinks-20261121b: e2df4e398a0106266d2a18226208f237d25f3d4211dc8ff25b7f07663b0ecd97
+  ghcr.io/opendatadetector/sw:pr-9: e11755838b16fd67942bf25757532cf039c452041e5920d4c5e3751489f20040
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
   ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
+# Policy flags are literal true / false (0, null or "false" are refused).
 require_tracking_bound: true   # release inventory and the finalizer need the P5 result over the frozen sample
 require_tracking_release: true # r8: ... and the full-release P5 check (chunk_verify.py tracking-release, every released run)
 required_seed_settings:        # per campaign (Daniel 2026-11-29, PRODUCTION_PLAN_v5 section 2): PU0 sigmaScattering 7.5
@@ -36,16 +42,34 @@ required_seed_settings:        # per campaign (Daniel 2026-11-29, PRODUCTION_PLA
                                # run's seed-finder read-back (digi_provenance.json) must equal them (incl. maxSeedsPerSpM)
   full_pileup: {seeding_bfield_tesla: 3.0, seed_min_pt_gev: 0.65, seed_sigma_scattering: 5.0, num_seeds_per_spm: 40, seeding_require_detector_match: true}
   hard_scatter: {seeding_bfield_tesla: 3.0, seed_min_pt_gev: 0.65, seed_sigma_scattering: 7.5, num_seeds_per_spm: 40, seeding_require_detector_match: true}
-required_pandora_settings:     # Daniel 2026-11-29: per-event reset of the CLHEP RandGauss cache in DDCaloDigi; freeze refuses
-                               # another value, every accepted Pandora run must report it in pandora_slices.json
-  full_pileup: {reset_randgauss_per_event: true}
-  hard_scatter: {reset_randgauss_per_event: true}
+required_pandora_settings:     # Daniel 2026-11-29: per-event reset of the CLHEP RandGauss cache in DDCaloDigi; 2026-12-06 (D13a):
+                               # track cut sigma(p)/p < 0.15 (r10/trackcut/REPORT.md; needs the EDM4hep-order covariance of
+                               # sw:pr-9, r10/actscov, r10/swimage). Freeze refuses other values, every accepted Pandora
+                               # run must report both in pandora_slices.json (k4run environment)
+  full_pileup: {reset_randgauss_per_event: true, max_track_sigma_pop: 0.15, simple_timing_cut_all_contributions: true}
+  hard_scatter: {reset_randgauss_per_event: true, max_track_sigma_pop: 0.15, simple_timing_cut_all_contributions: true}
 tracking_p5_rule:              # the verifier's P5 rule per campaign; the release gate requires the report's rule to equal it
   full_pileup: no_significant_loss   # Daniel 2026-11-29: 95% upper bound of the efficiency change >= 0 in every conclusive bin
   hard_scatter: production           # signed rule: lower bound of the efficiency change > -0.002
 tracking_reference:            # P5 reference populations; freeze hashes their per-run tables of the frozen sample
   full_pileup: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v22
   hard_scatter: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v22
+tracking_reference_runs:       # [first, last] run that HAS a reference (v22) per campaign: the paired full-release check
+                               # and the reference manifest cover the released runs in this range (and the sample).
+                               # Released runs outside the range (PU0 runs 8-999) need extension_acceptance below.
+  full_pileup: [0, 1562]
+  hard_scatter: [0, 7]
+extension_acceptance:          # decision 6: acceptance of the released runs without a v22 pair (v23_control.py extension-block)
+  hard_scatter:
+    block_runs: 8              # 10,240 events; 125 blocks
+    reference_block: 0         # runs 0-7 = tracking_reference_runs
+    first_block: 1             # accepted before any later run is dispatched; then a failing block stops dispatch
+    family_alpha: 0.01         # family-wise error rate over 124 blocks x all tests (Bonferroni)
+    release1:                  # tracking paired event by event with Release 1
+      dir: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v1/parquet
+      prefix: hard_scatter.ttbar.v1
+      events: 1000000          # Release 1 ends at event 999,999: runs 784-999 get population tests only
+      missing_events: [891627, 991463]   # no row in the Release 1 tracks table
 frozen_tracking_sample:        # P5 run lists (verify/chunk_verify.py FROZEN_TRACKING)
   full_pileup: [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950,
                 1000, 1050, 1100, 1150, 1200, 1250, 1300, 1350, 1400, 1450, 1500, 1550, 1562]
@@ -53,7 +77,10 @@ frozen_tracking_sample:        # P5 run lists (verify/chunk_verify.py FROZEN_TRA
 approved_resources:            # sha256 of the Pandora settings and photon likelihood (same in reco:20261106 and reco:20261127)
   pandora_settings: 87c1f0ae82069b4233e0e1be66f1b4eac1491e307679cfdd65871b9a5ae46a2f
   photon_likelihood: 40114152283839ddd8156c47b3c04fdfcd84cbe1e500b48e5f3da33b423e3cbc
-registry_digests:              # pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md)
+registry_digests:              # reco pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md),
+                               # sim: x86_64 image built by the sw CI from OpenDataDetector/sw PR 9, the pilot's sw:pr-8 plus
+                               # the EDM4hep covariance order fix and the vertex-track link writer (testbed/v23_plan/r10/swimage)
+  ghcr.io/opendatadetector/sw:pr-9: "sha256:d91907fa137af5321ea2d5cacd16e3dd13b6464f07b403cc24af4ec5b4dc0b1b"
   ghcr.io/opendatadetector/colliderml-reco:20261127: "sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
 campaigns:
   full_pileup:
@@ -63,6 +90,9 @@ campaigns:
       reco_tables: configs_production/full_pileup/ttbar/v23/reco_tables_config.yaml
       package_parquet: configs_production/full_pileup/ttbar/v23/package_parquet_config.yaml
     parents: [edm4hep.root, generator_particles]
+    parent_sources:            # the intended terminal of each run's parent link ({run}); freeze refuses another target
+      edm4hep.root: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/runs/{run}/edm4hep.root
+      generator_particles: /global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v22/runs/{run}/generator_particles
     carried: []                # D8: truth/particles is produced (Release 1 rows completed), not carried
     truth_base:                # frozen with every shard's sha256; the packager's particles_completed reads it
       object: particles_completed
@@ -74,6 +104,8 @@ campaigns:
       pandora_reco: configs_production/hard_scatter/ttbar/v23/pandora_reco_config.yaml
       reco_tables: configs_production/hard_scatter/ttbar/v23/reco_tables_config.yaml
       package_parquet: configs_production/hard_scatter/ttbar/v23/package_parquet_config.yaml
-    parents: [edm4hep.root, generator_particles]
-    carried: [particles]
+    parents: [edm4hep.root]     # truth tables produced by reco_tables (equal to v21/v22 on run 0, r10/extension/PLAN.md)
+    parent_sources:
+      edm4hep.root: /global/cfs/cdirs/m4958/data/ColliderML/simulation/hard_scatter/ttbar/v1/runs/{run}/edm4hep.root
+    carried: []
     verify: {particles_contract: particles_pu0}

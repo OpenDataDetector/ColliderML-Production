@@ -1,6 +1,7 @@
 {
  "object": "calo_cells",
  "status": "draft",
+ "schema_version": "colliderml-release2-v23.1",
  "fields": [
   {
    "name": "event_id",

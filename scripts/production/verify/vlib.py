@@ -20,6 +20,10 @@ import pyarrow.parquet as pq
 C_MM_PER_NS = 299.792458
 INVALID_ID = np.uint64(2**64 - 1)
 FNAME = re.compile(r"^(?P<prefix>.+)\.(?P<group>truth|reco)\.(?P<obj>[a-z_]+)\.events(?P<a>\d+)-(?P<b>\d+)\.parquet$")
+# Release 1 detector code of each ODD tracker volume_id (5a; the writers' copy is postprocessing/utils/tracker_tables.py)
+TRACKER_DETECTOR_RELEASE1 = {16: 0, 17: 1, 18: 2, 23: 3, 24: 4, 25: 5, 28: 6, 29: 7, 30: 8}
+HIT_INDEX_UNSET = 65535
+EVENT_DIGITS = 7   # 5c: produced shards are named events<7 digits>-<7 digits>; FNAME reads both forms
 GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles": "truth",
          "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco", "calo_cells": "reco",
          "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}
@@ -59,6 +63,15 @@ def sha256(path) -> str:
     return h.hexdigest()
 
 
+def shard_name(prefix: str, obj: str, a: int, b: int) -> str:
+    return f"{prefix}.{GROUP[obj]}.{obj}.events{a:0{EVENT_DIGITS}d}-{b:0{EVENT_DIGITS}d}.parquet"
+
+
+def geometry_file(version_dir: Path, prefix: str) -> Path:
+    """The one geometry table of a version (D16)."""
+    return Path(version_dir) / "geometry" / "tracker_surfaces" / f"{prefix}.geometry.tracker_surfaces.parquet"
+
+
 def object_dir(cand: Path, obj: str) -> Path:
     """Packaged layout <cand>/parquet/<group>/<obj> or <cand>/<group>/<obj>, else native <cand>/<obj>."""
     for p in (Path(cand) / "parquet" / GROUP[obj] / obj, Path(cand) / GROUP[obj] / obj):
@@ -94,17 +107,30 @@ def read_object(cand: Path, obj: str, columns=None) -> pa.Table:
     return pa.concat_tables([read(f, columns) for f in fs])
 
 
+def event_ids(column) -> np.ndarray:
+    """Event ids as int64; ValueError unless stored as integers without nulls (never cast from a float)."""
+    typ = column.type
+    if not pa.types.is_integer(typ):
+        raise ValueError(f"event_id has type {typ}, not an integer type")
+    if column.null_count:
+        raise ValueError(f"event_id has {column.null_count} null value(s)")
+    ev = column.to_numpy()
+    if pa.types.is_unsigned_integer(typ) and len(ev) and int(ev.max()) > np.iinfo(np.int64).max:
+        raise ValueError("event_id beyond the int64 range")
+    return ev.astype(np.int64)
+
+
 def by_event(table: pa.Table) -> dict[int, int]:
-    """event_id -> row index; raises on duplicates."""
-    ev = table.column("event_id").to_numpy().astype(np.int64)
+    """event_id -> row index; raises on duplicates and on ids that are not stored as integers."""
+    ev = event_ids(table.column("event_id"))
     if len(np.unique(ev)) != len(ev):
         raise ValueError("duplicated event_id")
     return {int(e): i for i, e in enumerate(ev)}
 
 
 def index_events(table: pa.Table):
-    """(event_id -> first row index, sorted list of duplicated event ids); never raises."""
-    ev = table.column("event_id").to_numpy().astype(np.int64)
+    """(event_id -> first row index, sorted list of duplicated event ids); raises only via event_ids."""
+    ev = event_ids(table.column("event_id"))
     idx, dups = {}, set()
     for i, e in enumerate(ev.tolist()):
         if e in idx:
@@ -114,26 +140,12 @@ def index_events(table: pa.Table):
     return idx, sorted(dups)
 
 
-def row(table: pa.Table, i: int, columns) -> dict:
-    return {c: table.column(c)[i].as_py() for c in columns}
-
-
 def write_results(results: list[Result], out: Path, meta: dict | None = None) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     doc = {"meta": meta or {}, "results": [r.to_dict() for r in results],
            "all_pass": all(r.passed for r in results)}
     out.write_text(json.dumps(doc, indent=1, default=str) + "\n")
     return doc
-
-
-def git_rev(path: Path) -> str | None:
-    head = Path(path) / ".git"
-    try:
-        import subprocess
-        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
-                              text=True).stdout.strip() or None
-    except OSError:
-        return None
 
 
 def env_info() -> dict:

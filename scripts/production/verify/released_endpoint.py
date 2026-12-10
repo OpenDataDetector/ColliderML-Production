@@ -17,7 +17,8 @@ sources of every contributing run and compares, event by event, at zero toleranc
       ACTS fitter's own record; the ActsTracks trackerHits relation is empty in these files);
   (5) PFOs: every track edge points to ActsTracks and every cluster edge to GaudiPandoraClusters (collection ids
       from podio_metadata), indices in range, released track_ids/cluster_ids equal the relation lists PFO by
-      PFO, and pdg, charge (rounded, int8), energy, momentum, goodness_of_pid equal float32 of the source;
+      PFO, and pdg, charge (rounded, int8), energy, momentum equal float32 of the source, and the
+      unreleased source goodnessOfPID is 0 (D15);
   (6) clusters: released calo_clusters energy and position equal float32 of GaudiPandoraClusters, and each
       cluster's released cell_ids equal the cellID of its hits, each hit resolved through its collectionID to one
       of the four digitised calorimeter collections (any other collection fails);
@@ -44,7 +45,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from vlib import FNAME, Result, object_dir
+from vlib import FNAME, Result, event_ids, object_dir
 
 PFO, CLU = "GaudiPandoraPFOs", "GaudiPandoraClusters"
 DIGI = [("digiECalBarrelCollection", "ecal", True), ("digiECalEndcapCollection", "ecal", False),
@@ -56,7 +57,7 @@ EH = "EventHeader/EventHeader.eventNumber"
 RELEASED = {
     "tracks": ["event_id", "d0", "z0", "phi", "theta", "qop", "hit_ids", "hit_outlier"],
     "tracker_hits": ["event_id", "volume_id", "layer_id"],
-    "pfos": ["event_id", "pfo_id", "pdg", "charge", "energy", "px", "py", "pz", "goodness_of_pid", "track_ids", "cluster_ids"],
+    "pfos": ["event_id", "pfo_id", "pdg", "charge", "energy", "px", "py", "pz", "track_ids", "cluster_ids"],
     "calo_clusters": ["event_id", "cluster_id", "energy", "x", "y", "z", "cell_ids"],
     "calo_cells": ["event_id", "detector", "cell_id", "energy", "x", "y", "z", "time"],
 }
@@ -92,7 +93,7 @@ def stream_rows(paths, columns, window, batch_size=2):
     for p in paths:
         pf = pq.ParquetFile(p)
         for b in pf.iter_batches(batch_size=batch_size, columns=columns):
-            ev = b.column("event_id").to_numpy().astype(np.int64)
+            ev = event_ids(b.column("event_id"))
             for i, e in enumerate(ev):
                 if prev is not None and e <= prev:
                     raise ValueError(f"{p.name}: event_id {e} after {prev} (not strictly ascending)")
@@ -409,7 +410,7 @@ def _compare_event(g, src: _Run, rows, bz_t, rel_tol) -> str | None:
     if not _offsets_ok(gp("tracks_begin"), gp("tracks_end"), len(tix)) or \
             not _offsets_ok(gp("clusters_begin"), gp("clusters_end"), len(cix)):
         return "PFO tracks/clusters begin/end are not contiguous ranges over the relation arrays"
-    for k_ in ("track_ids", "cluster_ids", "pdg", "charge", "energy", "px", "py", "pz", "goodness_of_pid"):
+    for k_ in ("track_ids", "cluster_ids", "pdg", "charge", "energy", "px", "py", "pz"):
         if len(f[k_]) != npfo:
             return f"{len(f[k_])} released PFO {k_} values, {npfo} PFOs"
     if (tcid != cid.get("ActsTracks")).any() or (ccid != cid.get(CLU)).any():
@@ -429,10 +430,11 @@ def _compare_event(g, src: _Run, rows, bz_t, rel_tol) -> str | None:
         return "PFO pdg differs"
     if not np.array_equal(np.asarray(f["charge"], np.int64), np.clip(np.round(gp("charge")), -127, 127).astype(np.int64)):
         return "PFO charge differs"
-    for rk, sk in (("energy", "energy"), ("px", "momentum.x"), ("py", "momentum.y"), ("pz", "momentum.z"),
-                   ("goodness_of_pid", "goodnessOfPID")):
+    for rk, sk in (("energy", "energy"), ("px", "momentum.x"), ("py", "momentum.y"), ("pz", "momentum.z")):
         if not _f32eq(gp(sk), f[rk]):
             return f"PFO {rk} differs from float32 of the source"
+    if np.any(np.asarray(gp("goodnessOfPID")) != 0):
+        return "source goodnessOfPID is not 0 for every PFO: the dropped column goodness_of_pid would hold information"
     # (7) calorimeter payload (built first: the cluster cells are checked against it)
     cell = {k: [] for k in ("cell_id", "energy", "x", "y", "z", "time", "detector")}
     by_cid = {}

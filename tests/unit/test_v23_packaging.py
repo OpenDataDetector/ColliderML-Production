@@ -135,6 +135,14 @@ def test_v23_package_configs_enable_both():
     assert c["job_config"]["n_runs"] * c["chunk_size"] == 100_000
 
 
+def _write_ttree(uproot, ak, path, name, data):
+    """A TTree in every uproot version: from 5.7, f[name] = data writes an RNTuple."""
+    types = {k: (v.type.content if isinstance(v, ak.Array) else v.dtype) for k, v in data.items()}
+    with uproot.recreate(path) as f:
+        f.mktree(name, types)
+        f[name].extend(data)
+
+
 def _write_vertex_ntuple(path, events):
     """events: list of (event_nr, [per-vertex dicts]) -> minimal RootVertexNTupleWriter-like tree."""
     ak = pytest.importorskip("awkward")
@@ -148,8 +156,7 @@ def _write_vertex_ntuple(path, events):
         data[b] = ak.Array([[float(x.get(b, 0.5)) for x in v] for _, v in events])
     for b in i32:
         data[b] = ak.Array([[int(x.get(b, 1)) for x in v] for _, v in events])
-    with uproot.recreate(path) as f:
-        f["vertexing"] = data
+    _write_ttree(uproot, ak, path, "vertexing", data)
 
 
 def test_vertices_from_root(tmp_path):
@@ -179,8 +186,7 @@ def test_vertices_length_mismatch_raises(tmp_path):
     t = uproot.open(p)["vertexing"].arrays(library="ak")
     d = {k: t[k] for k in t.fields}
     d["nRecoVtx"] = np.array([2], dtype=np.int32)
-    with uproot.recreate(p) as f:
-        f["vertexing"] = d
+    _write_ttree(uproot, ak, p, "vertexing", d)
     with pytest.raises(RuntimeError, match="nRecoVtx"):
         pkg.vertices_from_root(p)
 

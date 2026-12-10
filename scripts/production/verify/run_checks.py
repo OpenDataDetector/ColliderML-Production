@@ -47,6 +47,11 @@ def run_all(cand, prefix, first, last, chunk, objects, contracts, particles_cont
            _guard("event_identity", checks.event_identity, cand, objects, first, last, exp, object_spec),
            _guard("schema", checks.schema, cand, objects, contracts, {"particles": particles_contract}),
            _guard("links", checks.links, cand, exp, objects)]
+    trk_tables = tuple(o for o in ("tracker_hits", "tracker_simhits") if o in objects)
+    if trk_tables:
+        res.append(_guard("tracker_columns", checks.tracker_columns, cand, trk_tables))
+        if first == 0:
+            res.append(_guard("tracker_surfaces", checks.tracker_surfaces, cand, prefix, contracts, cand))
     tobj = tuple(o for o in ("tracks", "truth_tracks") if o in objects)
     if tobj:
         res += [_guard("shared_hits", checks.shared_hits, cand, tobj),

@@ -24,7 +24,7 @@ def _setup(tmp_path, attempts=2):
     for i, (s, e) in enumerate([(0, 99), (100, 199), (200, 249)]):
         outs = {}
         for obj in ("tracks", "vertices"):
-            f = v / "parquet" / "reco" / obj / f"c.d.v23.reco.{obj}.events{s}-{e}.parquet"
+            f = v / "parquet" / "reco" / obj / f"c.d.v23.reco.{obj}.events{s:07d}-{e:07d}.parquet"
             f.parent.mkdir(parents=True, exist_ok=True)
             import pyarrow as pa
             import pyarrow.parquet as pq
@@ -53,10 +53,10 @@ def test_intact_candidate_writes_once_readonly(tmp_path):
 
 def test_deleted_or_changed_shard_fails(tmp_path):
     cfg, v = _setup(tmp_path / "a")
-    next((v / "parquet/reco/tracks").glob("*events100-*")).unlink()
+    next((v / "parquet/reco/tracks").glob("*events0000100-*")).unlink()
     assert _run(cfg).returncode == 1 and not (v / ".git_commit_success").exists()
     cfg2, v2 = _setup(tmp_path / "b")
-    f = next((v2 / "parquet/reco/vertices").glob("*events200-*"))
+    f = next((v2 / "parquet/reco/vertices").glob("*events0000200-*"))
     f.write_bytes(b"x" * f.stat().st_size)  # same size, different bytes
     assert _run(cfg2).returncode == 1 and not (v2 / ".git_commit_success").exists()
 
@@ -71,7 +71,7 @@ def test_later_unresolved_attempt_and_numeric_order(tmp_path):
 def test_wrong_sha_and_stray_file_fail(tmp_path):
     cfg, v = _setup(tmp_path)
     assert _run(cfg, sha="b" * 40).returncode == 1
-    (v / "parquet/reco/tracks/c.d.v23.reco.tracks.events250-349.parquet").write_bytes(b"x")
+    (v / "parquet/reco/tracks/c.d.v23.reco.tracks.events0000250-0000349.parquet").write_bytes(b"x")
     r = _run(cfg)
     assert r.returncode == 1 and "unexpected file" in r.stdout
 
@@ -84,7 +84,7 @@ def test_manifest_naming_another_chunks_shard_fails(tmp_path):
     rec1 = json.loads((pdir / "chunk1_attempt2.json").read_text())
     rec1["container_record"]["outputs"] = rec0["container_record"]["outputs"]
     (pdir / "chunk1_attempt2.json").write_text(json.dumps(rec1))
-    next((v / "parquet/reco/tracks").glob("*events100-*")).write_bytes(b"corrupt")
+    next((v / "parquet/reco/tracks").glob("*events0000100-*")).write_bytes(b"corrupt")
     r = _run(cfg)
     assert r.returncode == 1 and "not exactly this chunk" in r.stdout
 

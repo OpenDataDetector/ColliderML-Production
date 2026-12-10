@@ -908,6 +908,12 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
             log_level=LOG_LEVEL,
         )
 
+    # D16: frame, thickness, pitch and cell counts of every sensitive surface (source of the geometry table)
+    if getattr(config, "output_tracker_surfaces", False):
+        from utils import tracker_surfaces
+        surfaces_file = tracker_surfaces.write(trackingGeometry, oddDigiConfig, output_dir)
+        logger.info("Tracker surface table: %s", surfaces_file)
+
     return s, readback
 
 def add_root_writers(s, output_dir, field, config=None):

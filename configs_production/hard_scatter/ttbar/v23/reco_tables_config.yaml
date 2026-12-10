@@ -18,7 +18,7 @@ common:
       container_tarball: "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/colliderml_reco_20261106.tar"
 
 job_config:
-  n_runs: 8
+  n_runs: 1000                 # all Release 1 PU0 runs (Daniel 2026-12-06)
   runs_per_node: 8
   time_limit: "00:30:00"
   qos: "interactive"
@@ -30,6 +30,10 @@ validation_config:
 events: -1
 objects: [calo_cells, calo_clusters, pfos]
 sim_input_name: edm4hep.root
+truth_tables:                 # Daniel 2026-12-06: PU0 truth is produced for every run (runs 8-999 have no v21/v22 parent)
+  particles_full: true        # every MCParticle -> <run>/particles_full, published as truth/particles
+  generator_particles: hard_scatter   # generator history of the hard scatter -> truth/generator_particles
+  native_particles: particles # perigee_d0/z0 and vertex_primary from the run's ACTS particles and particles.root
 
 provenance:
   record: true
@@ -38,5 +42,6 @@ provenance:
   approved_remote: https://github.com/OpenDataDetector/ColliderML-Production
   approved_ref: origin/release/v23
   commit_marker: false
-  inputs: ['reco_parts/reco_part_*.root|reco_edm4hep.root', edm4hep.root]
-  outputs: ['calo_cells/*.parquet', 'calo_clusters/*.parquet', 'pfos/*.parquet']
+  inputs: ['reco_parts/reco_part_*.root|reco_edm4hep.root', edm4hep.root, 'particles/*.parquet', particles.root]
+  outputs: ['calo_cells/*.parquet', 'calo_clusters/*.parquet', 'pfos/*.parquet',
+            'particles_full/*.parquet', 'generator_particles/*.parquet']

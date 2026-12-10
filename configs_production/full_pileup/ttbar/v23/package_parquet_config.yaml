@@ -11,8 +11,8 @@ stage_script_map:
   package_parquet: "postprocessing/package_native_parquet.py"
 
 common:
-  container: "localhost/colliderml/sw:pr-8-vtxlinks-20261121b"
-  container_tarball: "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr8_vtxlinks_20261121b.tar"
+  container: "ghcr.io/opendatadetector/sw:pr-9"
+  container_tarball: "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207b.tar"
   cache_dir: "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/software/colliderml-prod-container/.cache"
   output_base_dir: "/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation"   # = output_base_dir below (run_stage version dir)
 
@@ -53,8 +53,13 @@ release_events: 100000         # chunks are cut from the release, not the run di
 sort_by_event_id: true         # D3: outer rows strictly ascending in event_id
 vertex_links: true             # reco/vertices track_ids, track_weights, truth_interaction(_dz)
 drop_columns:                  # P-D3: no time measurement in the geometric digitisation
-  tracker_hits: [time, var_time]   # true times: truth/tracker_simhits true_time
+  tracker_hits: [time, var_time,   # true times: truth/tracker_simhits true_time; D16: angle columns
+                 local_eta, local_phi, global_eta, global_phi, eta_angle, phi_angle]
+  pfos: [goodness_of_pid]          # D15: Pandora sets no such quantity
 shared_hits_from_hit_ids: true # n_shared_hits recomputed per event from hit_ids (ACTS leaves it 0)
+fill_hit_index: true           # 5b: tracker_simhits.hit_index = order of a particle's simhits in true_time
+tracker_surfaces: true         # D16: geometry/tracker_surfaces from run 0's tracker_surfaces.csv
+schema_version: "colliderml-release2-v23.1"   # 5c: footer keys schema_version, table, column_notes
 truth_completion:              # D8: base of particles_completed (Release 1, read-only)
   base_dir: "/global/cfs/cdirs/m4958/data/ColliderML/simulation/full_pileup/ttbar/v1/parquet/truth/particles"
 

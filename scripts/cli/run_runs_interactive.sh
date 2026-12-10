@@ -56,8 +56,11 @@ fi
 # a dispatched block (v23_control.py dispatch exports the frozen launch record): this node repeats the identity
 # check (code, configs, images on THIS node, archive) and, per unit of the wave, the rule dispatch applied (state,
 # failure count, upstream accepted and bound), before anything is written
-if [ -n "${COLLIDERML_LAUNCH_RECORD:-}" ]; then
+# a production version dir is never written without the launch record and its pinned digest
+if [ -e "$VERSION_DIR/.provenance_required" ] || [ -n "${COLLIDERML_LAUNCH_RECORD:-}" ]; then
+  [ -n "${COLLIDERML_LAUNCH_RECORD:-}" ] && [ -n "${COLLIDERML_LAUNCH_DIGEST:-}" ] || { echo "COLLIDERML_LAUNCH_RECORD and COLLIDERML_LAUNCH_DIGEST are required; refusing"; exit 1; }
   $PY "$REPO/scripts/production/v23_control.py" unit-check "$COLLIDERML_LAUNCH_RECORD" --config "$CFG" \
+      --launch-digest "$COLLIDERML_LAUNCH_DIGEST" \
       --units "$(IFS=,; echo "${UNITS[*]}")" || { echo "unit-check refused the wave ${UNITS[*]} on $(hostname)"; exit 1; }
 fi
 LOGDIR="$VERSION_DIR/logs/interactive"; mkdir -p "$LOGDIR"

@@ -27,6 +27,10 @@ Stage config keys (all optional):
   sim_input_file   absolute path override for the ddsim file
   calo_input_name  default: reco_edm4hep.root if present, else edm4hep_digitized.root
   events           max events to convert (-1 = all)
+  truth_tables     v23 PU0: also write the run's truth tables with convert_particles_full.py, holding exactly the
+                   events of the reco tables: {particles_full: true -> <run>/particles_full/ (perigee and
+                   vertex_primary from the ACTS particles and particles.root), generator_particles: hard_scatter |
+                   all | off -> <run>/generator_particles/, native_particles: the ACTS particle table (particles)}
 
 Event numbering (the pilot of 2026-09-22 caught this): multithreaded stages write
 events in completion order. ddsim already stores its events shuffled relative to
@@ -256,6 +260,8 @@ def _convert_sources(srcs: list[Path], sim_file: Path, max_events: int, run_dir:
 
 def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path, int]]:
     max_events = int(args.events) if args.events is not None else -1
+    if getattr(args, "truth_tables", None) and (args.sim_input_file or max_events >= 0):   # before anything is written
+        raise ValueError("truth_tables needs the run's own Geant4 file and every event (no --sim-input-file, no cap)")
     sim_file = Path(args.sim_input_file) if args.sim_input_file else run_dir / args.sim_input_name
     if not sim_file.exists():
         raise FileNotFoundError(f"ddsim file {sim_file} not found; needed to map reco entries to event_id")
@@ -296,7 +302,37 @@ def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path
             ev = np.sort(pq.read_table(path, columns=["event_id"]).column("event_id").to_numpy())
             if not np.array_equal(ev, np.arange(native)):
                 raise RuntimeError(f"{obj}: event_ids are not exactly 0..{native - 1}")
+    truth = getattr(args, "truth_tables", None)
+    if truth:
+        written.update(truth_tables(run_dir, args, truth, n_events))
     return written
+
+
+def truth_tables(run_dir: Path, args: argparse.Namespace, truth: dict, n_expected: int | None) -> dict[str, tuple[Path, int]]:
+    """The run's truth tables from <run>/<sim_input_name> and the run's ACTS particle outputs."""
+    import convert_particles_full as cpf
+    full, gen = truth.get("particles_full") is True, truth.get("generator_particles", "off")
+    if gen not in ("off", "all", "hard_scatter") or not (full or gen != "off"):
+        raise ValueError(f"truth_tables: nothing or an unknown generator scope requested: {truth!r}")
+    native = truth.get("native_particles") or "particles"
+    if full and not (sorted((run_dir / native).glob("*.parquet")) and (run_dir / "particles.root").exists()):
+        # convert_particles_full would write NaN perigees and vertex_primary 0 for every particle
+        raise RuntimeError(f"truth_tables: no ACTS particle table in {run_dir / native} or no particles.root")
+    ns = argparse.Namespace(events=int(args.events), sim_input_name=args.sim_input_name, native_particles=native,
+                            parent_particles_dir=None, run_size=None, generator_particles=gen, particles_full_table=full)
+    _, n = cpf.convert_run(run_dir, ns)
+    out = {}
+    for obj, on in ((cpf.OBJ, full), (cpf.GEN, gen != "off")):
+        if not on:
+            continue
+        path = run_dir / obj / f"{obj}_000000-{n:06d}.parquet"
+        ev = pq.read_table(path, columns=["event_id"]).column("event_id").to_numpy()
+        if not np.array_equal(ev, np.arange(n)):
+            raise RuntimeError(f"{obj}: event_ids are not exactly 0..{n - 1}")
+        if n_expected is not None and n != n_expected:
+            raise RuntimeError(f"{obj}: {n} events, the reco tables of the run hold {n_expected}")
+        out[obj] = (path, n)
+    return out
 
 
 def main() -> int:

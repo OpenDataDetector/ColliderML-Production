@@ -12,6 +12,8 @@ import json
 import sys
 from pathlib import Path
 
+SCHEMA_VERSION = "colliderml-release2-v23.1"   # footer key schema_version of every produced table (5c)
+
 F, U8, U16, U32, U64, I8, I32, I64, B = "float", "uint8", "uint16", "uint32", "uint64", "int8", "int32", "int64", "bool"
 
 
@@ -61,9 +63,7 @@ CONTRACTS = {
         ("subspace", U8, "", "", False), ("x", F, "mm", "", False), ("y", F, "mm", "", False), ("z", F, "mm", "", False),
         ("detector", U8, "", "", False), ("volume_id", U8, "", "", False), ("layer_id", U16, "", "", False),
         ("surface_id", U32, "", "", False), ("size_loc0", U16, "", "", False), ("size_loc1", U16, "", "", False),
-        ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False), ("local_eta", F, "", "", False),
-        ("local_phi", F, "rad", "", False), ("global_eta", F, "", "", False), ("global_phi", F, "rad", "", False),
-        ("eta_angle", F, "rad", "", False), ("phi_angle", F, "rad", "", False)]] + [
+        ("n_channels", U16, "", "", False), ("sum_activation", F, "", "", False)]] + [
         fld("particle_ids", LL(U64), note="MCParticle indices contributing to the measurement; no 0"),
         fld("simhit_ids", LL(U32), note="indices into truth/tracker_simhits of the same event", nullable=False)],
     "tracker_simhits": [EV] + [fld(n, L(t), u, nullable=nn) for n, t, u, nn in [
@@ -94,7 +94,6 @@ CONTRACTS = {
     "pfos": [EV] + [fld(n, t, u, note) for n, t, u, note in [
         ("pfo_id", L(U32), "", "0..N-1"), ("pdg", L(I32), "", ""), ("charge", L(I8), "", ""), ("energy", L(F), "GeV", ""),
         ("px", L(F), "GeV", ""), ("py", L(F), "GeV", ""), ("pz", L(F), "GeV", ""),
-        ("goodness_of_pid", L(F), "", "not filled by k4GaudiPandora (0)"),
         ("cluster_ids", LL(U32), "", "indices into calo_clusters"), ("track_ids", LL(U32), "", "indices = tracks.track_id")]],
     "generator_particles": [EV] + [fld(n, t, u) for n, t, u in [
         ("particle_id", L(U64), ""), ("interaction", L(U16), ""), ("pdg_id", L(I64), ""), ("generator_status", L(I32), ""),
@@ -103,6 +102,11 @@ CONTRACTS = {
         ("endpoint_x", L(F), "mm"), ("endpoint_y", L(F), "mm"), ("endpoint_z", L(F), "mm"), ("color_a", L(I32), ""),
         ("color_b", L(I32), ""), ("parent_ids", LL(I64), ""), ("daughter_ids", LL(I64), "")]],
 }
+# the geometry table of a version (one file, no events): one row per sensitive tracker surface (D16)
+CONTRACTS["tracker_surfaces"] = [fld(n, t, nullable=False) for n, t in [
+    ("volume_id", U8), ("layer_id", U16), ("surface_id", U32), ("detector", U8)] + [(c, "double") for c in (
+        "cx", "cy", "cz", "ux", "uy", "uz", "vx", "vy", "vz", "nx", "ny", "nz", "thickness", "pitch0", "pitch1")] + [
+    ("n_cells0", U32), ("n_cells1", U32)]]
 _P18 = [EV] + [fld(n, t, u, note) for n, t, u, note in [
     ("particle_id", L(U64), "", "MCParticle index"), ("pdg_id", L(I64), "", ""), ("mass", L(F), "GeV", ""),
     ("energy", L(F), "GeV", ""), ("charge", L(F), "e", ""), ("vx", L(F), "mm", ""), ("vy", L(F), "mm", ""),
@@ -122,7 +126,7 @@ def write(out_dir: Path):
     man = {}
     for name, fields in CONTRACTS.items():
         p = out_dir / f"{name}.json"
-        p.write_text(json.dumps({"object": name, "status": "draft", "fields": fields}, indent=1) + "\n")
+        p.write_text(json.dumps({"object": name, "status": "draft", "schema_version": SCHEMA_VERSION, "fields": fields}, indent=1) + "\n")
         man[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
     (out_dir / "MANIFEST.json").write_text(json.dumps(man, indent=1, sort_keys=True) + "\n")
     return man

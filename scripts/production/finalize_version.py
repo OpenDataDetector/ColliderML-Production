@@ -33,7 +33,6 @@ while they take their unit lock and reconcile holds while it reclaims locks.
 import argparse
 import datetime
 import glob
-import hashlib
 import json
 import os
 import re
@@ -48,17 +47,12 @@ sys.path.insert(0, str(HERE.parents[1] / "scripts" / "postprocessing"))
 import run_provenance as rp  # noqa: E402
 
 GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles": "truth",
-         "particles_full": "truth", "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco",
+         "particles_full": "truth", "particles_completed": "truth", "tracker_hits": "reco", "tracks": "reco", "truth_tracks": "reco",
          "calo_cells": "reco", "calo_clusters": "reco", "pfos": "reco", "vertices": "reco"}
-PUBLISHED = {"particles_full": "particles"}
+PUBLISHED = {"particles_full": "particles", "particles_completed": "particles"}
 
 
-def sha256(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 22), b""):
-            h.update(b)
-    return h.hexdigest()
+sha256 = rp.sha256_file
 
 
 def layout(obj):
@@ -82,19 +76,30 @@ def main() -> int:
     ap.add_argument("--approved-sha", required=True)
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--launch-record", help="frozen launch record: the release conditions are checked before the marker")
+    ap.add_argument("--launch-digest", help="the record digest printed by freeze (default $COLLIDERML_LAUNCH_DIGEST)")
     ap.add_argument("--campaign"); ap.add_argument("--verification-dir")
     ap.add_argument("--decision", action="append", default=[]); ap.add_argument("--jobs", type=int, default=16)
     a = ap.parse_args()
     c = yaml.safe_load(Path(a.config).read_text())
     base = (c.get("common") or {}).get("output_base_dir") or c["output_base_dir"]
     vdir = Path(base) / c["campaign"] / c["dataset"] / c["version"]
-    if (vdir / ".provenance_required").exists() and not a.launch_record:
-        print(f"{vdir} is a production version (.provenance_required): --launch-record is required, so the release "
-              "conditions are checked before the marker; refusing")
+    if ((vdir / ".provenance_required").exists() or rp.version_in_production(vdir)) \
+            and not a.launch_record:
+        print(f"{vdir} is a production version (.provenance_required or a production root): --launch-record is "
+              "required, so the release conditions are checked before the marker; refusing")
         return 1
     if a.launch_record and a.campaign != c["campaign"]:
         print(f"--campaign {a.campaign} is not the config's campaign {c['campaign']}; refusing")
         return 1
+    if a.launch_record:                 # the pinned record covers this version, before any lock or .freeze
+        import v23_control as vc
+        rec = vc.load_record(a.launch_record, a.launch_digest)
+        pre = vc.record_pin_problems(rec, a.launch_record, a.launch_digest)
+        if os.path.realpath((rec["campaigns"].get(a.campaign) or {}).get("version_dir", "")) != os.path.realpath(vdir):
+            pre.append(f"the launch record's {a.campaign} version dir is not {vdir}")
+        if pre:
+            print("\n".join(pre) + "\nrefusing")
+            return 1
     freeze = vdir / ".freeze"
     ctl = rp.ControlLock(vdir, "finalize_version.py", timeout_s=float(os.environ.get("COLLIDERML_CONTROL_WAIT_S", "60")))
     if not ctl.acquire():
@@ -134,7 +139,7 @@ def admitted_shas(a) -> list[str]:
     if not a.launch_record:
         return [a.approved_sha]
     import v23_control as vc
-    return [a.approved_sha] + list((vc.load_record(a.launch_record).get("accepted_shas") or {}).get("package_parquet", []))
+    return [a.approved_sha] + list((vc.load_record(a.launch_record, a.launch_digest).get("accepted_shas") or {}).get("package_parquet", []))
 
 
 def _check_and_write(a, c, vdir) -> int:
@@ -150,9 +155,10 @@ def _check_and_write(a, c, vdir) -> int:
         per_chunk[(s, e)] = set()
         for obj in objects:
             g, pub = layout(obj)
-            f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s}-{e}.parquet")
+            f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s:07d}-{e:07d}.parquet")
             per_chunk[(s, e)].add(f)
             expected_files.add(f)
+    admitted = admitted_shas(a)         # the launch record is read once, not once per chunk
     for i, (s, e) in enumerate(windows):
         recs = sorted(glob.glob(str(pdir / f"chunk{i}_attempt*.json")), key=attempt_no)
         if not recs:
@@ -163,7 +169,7 @@ def _check_and_write(a, c, vdir) -> int:
             problems.append(f"chunk {i}: latest attempt {attempt_no(recs[-1])} is {last.get('status')}/"
                             f"{last.get('return_code')}; resolve it before finalizing")
             continue
-        if (last.get("git") or {}).get("sha") not in admitted_shas(a):
+        if (last.get("git") or {}).get("sha") not in admitted:
             problems.append(f"chunk {i}: accepted attempt ran {(last.get('git') or {}).get('sha')}, not the approved SHA"
                             f" (nor a reuse the launch record admits)")
         man = last.get("container_record") or {}
@@ -198,7 +204,8 @@ def _check_and_write(a, c, vdir) -> int:
         problems.append(f"{marker} already exists; it is never overwritten")
     if not problems and a.launch_record:
         import v23_control as vc
-        rec = vc.load_record(a.launch_record)
+        rec = vc.load_record(a.launch_record, a.launch_digest)
+        problems += vc.record_pin_problems(rec, a.launch_record, a.launch_digest)
         if rec["approved_sha"] != a.approved_sha:
             problems.append(f"--approved-sha is not the launch record's {rec['approved_sha']}")
         # the running code is the record's (clean checkout at its SHA, env_setup, configs, verifier), as for every

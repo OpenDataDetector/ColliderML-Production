@@ -26,7 +26,7 @@ import checks  # noqa: E402
 import contracts  # noqa: E402
 import tracking_metrics as tm  # noqa: E402
 import vertex_bench as vb  # noqa: E402
-from vlib import C_MM_PER_NS, GROUP, sha256  # noqa: E402
+from vlib import C_MM_PER_NS, EVENT_DIGITS, GROUP, geometry_file, sha256, shard_name  # noqa: E402
 
 PREFIX = "fix.ttbar.v23"
 CHUNK = 3
@@ -66,17 +66,15 @@ def event_payload(e):
         for k in range(8):
             for c, v in (("true_x", 30.0 * k), ("true_y", 1.0), ("true_z", vz[p] + k), ("true_time", 0.1 * k),
                          ("tpx", mom[p][0]), ("tpy", mom[p][1]), ("tpz", mom[p][2]), ("tE", part["energy"][p - 1]),
-                         ("dE", 1e-4), ("particle_id", p), ("hit_index", k), ("detector", 1), ("volume_id", 16 + k // 4),
+                         ("dE", 1e-4), ("particle_id", p), ("hit_index", k), ("detector", k // 4), ("volume_id", 16 + k // 4),
                          ("layer_id", 2 * (k % 4) + 2), ("surface_id", k)):
                 sim[c].append(v)
     nh = len(sim["particle_id"])
     hits = {"loc0": list(rng.normal(size=nh)), "loc1": list(rng.normal(size=nh)), "var_loc0": [1e-4] * nh,
             "var_loc1": [1e-4] * nh, "time": [0.0] * nh, "var_time": [0.0] * nh, "subspace": [3] * nh,
-            "x": sim["true_x"], "y": sim["true_y"], "z": sim["true_z"], "detector": [1] * nh,
+            "x": sim["true_x"], "y": sim["true_y"], "z": sim["true_z"], "detector": sim["detector"],
             "volume_id": sim["volume_id"], "layer_id": sim["layer_id"], "surface_id": sim["surface_id"],
             "size_loc0": [1] * nh, "size_loc1": [1] * nh, "n_channels": [1] * nh, "sum_activation": [1.0] * nh,
-            "local_eta": [0.0] * nh, "local_phi": [0.0] * nh, "global_eta": [0.0] * nh, "global_phi": [0.0] * nh,
-            "eta_angle": [0.0] * nh, "phi_angle": [0.0] * nh,
             "particle_ids": [[p] for p in sim["particle_id"]], "simhit_ids": [[i] for i in range(nh)]}
     if e == SPARSE:
         tr_hits = []
@@ -106,13 +104,13 @@ def event_payload(e):
     clus = {"cluster_id": [0], "energy": [1.5], "x": [1500.0], "y": [0.0], "z": [0.0],
             "cell_ids": [[1000 + e, 2000 + e]]}
     if e == SPARSE:
-        pfo = {k: [] for k in ("pfo_id", "pdg", "charge", "energy", "px", "py", "pz", "goodness_of_pid", "cluster_ids", "track_ids")}
+        pfo = {k: [] for k in ("pfo_id", "pdg", "charge", "energy", "px", "py", "pz", "cluster_ids", "track_ids")}
     else:
         pf = [(m, k) for k, m in enumerate(tmaj[:2])]
         pfo = {"pfo_id": [0, 1, 2], "pdg": [211, -211, 22], "charge": [1, -1, 0],
                "energy": [float(np.linalg.norm(mom[m])) for m, _ in pf] + [1.5],
                "px": [mom[m][0] for m, _ in pf] + [1.0], "py": [mom[m][1] for m, _ in pf] + [1.0],
-               "pz": [mom[m][2] for m, _ in pf] + [1.0], "goodness_of_pid": [0.0] * 3,
+               "pz": [mom[m][2] for m, _ in pf] + [1.0],
                "cluster_ids": [[], [], [0]], "track_ids": [[k] for _, k in pf] + [[]]}
     if e == SPARSE:
         vtx = {k: [] for k in ("vertex_id", "x", "y", "z", "cov_xx", "cov_xy", "cov_xz", "cov_yy", "cov_yz", "cov_zz",
@@ -155,15 +153,36 @@ def make_table(obj, rows):
     return pa.table({f.name: pa.array(cols[f.name], type=f.type) for f in sch}, schema=sch)
 
 
+def geometry_table():
+    """The fixture's eight sensitive surfaces (volume 16 + k // 4, layer 2 * (k % 4) + 2, surface k)."""
+    sch = schema_of("tracker_surfaces")
+    k = np.arange(8)
+    cols = {"volume_id": 16 + k // 4, "layer_id": 2 * (k % 4) + 2, "surface_id": k, "detector": k // 4,
+            "cx": 30.0 * k, "cy": 0.0 * k, "cz": 0.0 * k, "ux": 0.0 * k, "uy": 1.0 + 0.0 * k, "uz": 0.0 * k,
+            "vx": 0.0 * k, "vy": 0.0 * k, "vz": 1.0 + 0.0 * k, "nx": 1.0 + 0.0 * k, "ny": 0.0 * k, "nz": 0.0 * k,
+            "thickness": 0.125 + 0.0 * k, "pitch0": 0.05 + 0.0 * k, "pitch1": 0.05 + 0.0 * k,
+            "n_cells0": 336 + 0 * k, "n_cells1": 1440 + 0 * k}
+    t = pa.table({f.name: pa.array(cols[f.name], type=f.type) for f in sch}, schema=sch)
+    return t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": "geometry/tracker_surfaces"})
+
+
+def rewrite_geometry(cand, fn):
+    f = geometry_file(cand, PREFIX)
+    pq.write_table(fn(pq.read_table(f)), f)
+
+
 def build_clean(cand: Path, native: Path):
     payloads = {e: event_payload(e) for e in range(NEV)}
+    geometry_file(cand, PREFIX).parent.mkdir(parents=True, exist_ok=True)
+    pq.write_table(geometry_table(), geometry_file(cand, PREFIX))
     for obj in OBJECTS:
         d = cand / "parquet" / GROUP[obj] / obj
         d.mkdir(parents=True, exist_ok=True)
         for a in range(0, NEV, CHUNK):
             b = min(a + CHUNK, NEV) - 1
             t = make_table(obj, [(e, payloads[e][obj]) for e in range(a, b + 1)])
-            pq.write_table(t, d / f"{PREFIX}.{GROUP[obj]}.{obj}.events{a}-{b}.parquet")
+            t = t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": f"{GROUP[obj]}/{obj}"})
+            pq.write_table(t, d / shard_name(PREFIX, obj, a, b))
     # native run (run 0, run_size NEV): native time units (mm) for the time columns
     for obj in ("particles", "tracker_simhits", "tracker_hits", "tracks", "truth_tracks"):
         d = native / obj
@@ -198,7 +217,7 @@ def build_clean(cand: Path, native: Path):
 # ----------------------------------------------------------------------------------------- mutations
 def rewrite(cand, obj, window_start, fn):
     """Apply fn(table) -> table to one shard (keeps its name)."""
-    f = next(p for p in (cand / "parquet" / GROUP[obj] / obj).glob(f"*.events{window_start}-*.parquet"))
+    f = next(p for p in (cand / "parquet" / GROUP[obj] / obj).glob(f"*.events{window_start:0{EVENT_DIGITS}d}-*.parquet"))
     t = pq.read_table(f)
     pq.write_table(fn(t), f)
 
@@ -210,7 +229,7 @@ def set_cell(t, col, row_i, value, typ=None):
 
 
 def m_missing_shard(c):
-    next((c / "parquet/reco/tracks").glob("*events3-*")).unlink()
+    next((c / "parquet/reco/tracks").glob("*events0000003-*")).unlink()
 
 
 def m_dotfile(c):
@@ -218,7 +237,7 @@ def m_dotfile(c):
 
 
 def m_bad_name(c):
-    f = next((c / "parquet/reco/pfos").glob("*events3-*"))
+    f = next((c / "parquet/reco/pfos").glob("*events0000003-*"))
     f.rename(f.with_name(f.name.replace("fix.ttbar.v23", "fix.ttbar.v22")))
 
 
@@ -355,7 +374,82 @@ def m_vtx_wrong_dz(c):
     rewrite(c, "vertices", 0, lambda t: set_cell(t, "truth_interaction_dz", 0, [-0.09, float("nan")]))
 
 
+# ---- v23 table fixes: shard names, footers, detector codes, hit_index, geometry table
+def m_unpadded_name(c):
+    f = next((c / "parquet/reco/pfos").glob("*events0000003-*"))
+    f.rename(f.with_name(f.name.replace("events0000003-0000005", "events3-5")))
+
+
+def m_no_schema_version(c):
+    rewrite(c, "tracks", 0, lambda t: t.replace_schema_metadata({"table": "reco/tracks"}))
+
+
+def m_goodness_of_pid_back(c):      # the v22 column reappears
+    rewrite(c, "pfos", 0, lambda t: t.append_column("goodness_of_pid", pa.array(
+        [[0.0] * len(x) for x in t.column("pfo_id").to_pylist()], pa.list_(pa.float32()))))
+
+
+def m_wrong_table_key(c):
+    rewrite(c, "tracks", 0, lambda t: t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION,
+                                                                 "table": "reco/truth_tracks"}))
+
+
+def _set_hits(c, obj, col, fn):
+    rewrite(c, obj, 0, lambda t: set_cell(t, col, 1, fn(t.column(col)[1].as_py())))
+
+
+def m_strip_code_255(c):
+    _set_hits(c, "tracker_hits", "detector", lambda v: [255] + v[1:])
+
+
+def m_hit_index_unset(c):
+    _set_hits(c, "tracker_simhits", "hit_index", lambda v: [65535] * len(v))
+
+
+def m_hit_index_gap(c):
+    _set_hits(c, "tracker_simhits", "hit_index", lambda v: v[:7] + [9] + v[8:])
+
+
+def m_hit_index_against_time(c):
+    _set_hits(c, "tracker_simhits", "hit_index", lambda v: [1, 0] + v[2:])
+
+
+def m_geometry_missing(c):
+    geometry_file(c, PREFIX).unlink()
+
+
+def m_geometry_surface_absent(c):
+    rewrite_geometry(c, lambda t: t.slice(0, 7))
+
+
+def m_geometry_frame(c):            # u no longer orthogonal to v
+    rewrite_geometry(c, lambda t: set_cell(t, "uz", 0, 0.5))
+
+
+def m_geometry_footer(c):
+    rewrite_geometry(c, lambda t: t.replace_schema_metadata({"table": "geometry/tracker_surfaces"}))
+
+
+def m_geometry_cluster_too_large(c):
+    rewrite_geometry(c, lambda t: set_cell(t, "n_cells0", 0, 0 + 1).set_column(
+        t.schema.get_field_index("n_cells1"), t.schema.field("n_cells1"), pa.array([1440] * 8, pa.uint32())))
+    _set_hits(c, "tracker_hits", "size_loc0", lambda v: [5] + v[1:])
+
+
 MUTATIONS = [  # name, function, check that must fail, substring that must appear in its details
+    ("unpadded_event_range", m_unpadded_name, "inventory", "not zero-padded"),
+    ("footer_without_schema_version", m_no_schema_version, "schema", "footer metadata"),
+    ("footer_wrong_table", m_wrong_table_key, "schema", "footer metadata"),
+    ("dropped_goodness_of_pid_present", m_goodness_of_pid_back, "schema", "extra goodness_of_pid"),
+    ("strip_detector_255", m_strip_code_255, "tracker_columns", "not the Release 1 code"),
+    ("hit_index_all_unset", m_hit_index_unset, "tracker_columns", "65535"),
+    ("hit_index_gap", m_hit_index_gap, "tracker_columns", "not 0..n-1"),
+    ("hit_index_against_time", m_hit_index_against_time, "tracker_columns", "not ordered in true_time"),
+    ("geometry_table_missing", m_geometry_missing, "tracker_surfaces", "missing"),
+    ("geometry_surface_of_a_hit_absent", m_geometry_surface_absent, "tracker_surfaces", "absent from the geometry table"),
+    ("geometry_frame_not_orthonormal", m_geometry_frame, "tracker_surfaces", "frame not orthonormal"),
+    ("geometry_footer_without_schema_version", m_geometry_footer, "tracker_surfaces", "footer metadata"),
+    ("geometry_cluster_larger_than_surface", m_geometry_cluster_too_large, "tracker_surfaces", "larger than the surface"),
     ("missing_shard", m_missing_shard, "inventory", "has 0 files"),
     ("dotfile_left", m_dotfile, "inventory", "dotfile"),
     ("non_canonical_name", m_bad_name, "inventory", "non-canonical"),
@@ -527,10 +621,15 @@ def main():
     sch = schema_of("particles_pu0")
     t = pa.table({f.name: pa.array([[] for _ in range(1)] if f.name != "event_id" else [0], type=f.type) for f in sch},
                  schema=sch)
-    pq.write_table(t, pc0 / f"{PREFIX}.truth.particles.events0-0.parquet")
+    pq.write_table(t, pc0 / shard_name(PREFIX, "particles", 0, 0))
     r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
-    record("pu0_particles_contract", "schema", "pass", r.to_dict(), r.passed and r.examined == 1)
-    pq.write_table(t.drop(["endpoint_pz"]), pc0 / f"{PREFIX}.truth.particles.events0-0.parquet")
+    record("pu0_particles_produced_without_footer", "schema", "fail", r.to_dict(),
+           not r.passed and any("footer metadata" in d for d in r.details))
+    t = t.replace_schema_metadata({"schema_version": contracts.SCHEMA_VERSION, "table": "truth/particles"})
+    pq.write_table(t, pc0 / shard_name(PREFIX, "particles", 0, 0))
+    r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
+    record("pu0_particles_produced_with_footer", "schema", "pass", r.to_dict(), r.passed and r.examined == 1)
+    pq.write_table(t.drop(["endpoint_pz"]), pc0 / shard_name(PREFIX, "particles", 0, 0))
     r = checks.schema(pc0.parents[2], ["particles"], CONTRACT_DIR, {"particles": "particles_pu0"})
     record("pu0_particles_missing_field", "schema", "fail", r.to_dict(), not r.passed)
 
@@ -652,11 +751,14 @@ def main():
         d = work / "mut" / f"pandora_{name}"
         (d / "reco_parts").mkdir(parents=True)
         key = "EventHeader/EventHeader.eventNumber"
+        # mktree + extend: a TTree in every uproot version (from 5.7, f["events"] = data writes an RNTuple)
         with uproot.recreate(d / "sim_with_tracks.root") as f:
-            f["events"] = {key: ak.Array([[n] for n in src])}
+            f.mktree("events", {key: "var * int64"})
+            f["events"].extend({key: ak.Array([[n] for n in src])})
         for i, evs in enumerate(parts):
             with uproot.recreate(d / "reco_parts" / f"reco_part_{i:03d}.root") as f:
-                f["events"] = {key: ak.Array([[n] for n in evs])}
+                f.mktree("events", {key: "var * int64"})
+                f["events"].extend({key: ak.Array([[n] for n in evs])})
         if write_slices:
             (d / "pandora_slices.json").write_text(json.dumps({"slices": [
                 {"slice": i, "first_entry": a, "count": b, "rc": 0} for i, (a, b) in enumerate(slices)]}))
@@ -678,6 +780,14 @@ def main():
     except Exception as e:  # noqa: BLE001
         import traceback
         record("chunk_verifier_cases", "selftest_chunks", "run", {"exception": repr(e), "tb": traceback.format_exc()[-1500:]}, False)
+
+    # acceptance of blocks without a v22 reference (extension_checks.py; selftest_extension.py)
+    try:
+        import selftest_extension
+        selftest_extension.run_cases(work, record)
+    except Exception as e:  # noqa: BLE001
+        import traceback
+        record("extension_cases", "selftest_extension", "run", {"exception": repr(e), "tb": traceback.format_exc()[-1500:]}, False)
 
     nb = oracle_cases()
     results.append({"case": "assignment_vs_exhaustive_oracle", "check": "vertex_bench.score_event", "ok": nb == 0,

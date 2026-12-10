@@ -1,6 +1,7 @@
 {
  "object": "tracker_hits",
  "status": "draft",
+ "schema_version": "colliderml-release2-v23.1",
  "fields": [
   {
    "name": "event_id",
@@ -119,48 +120,6 @@
    "type": "list<element: float>",
    "nullable": false,
    "unit": "",
-   "note": ""
-  },
-  {
-   "name": "local_eta",
-   "type": "list<element: float>",
-   "nullable": false,
-   "unit": "",
-   "note": ""
-  },
-  {
-   "name": "local_phi",
-   "type": "list<element: float>",
-   "nullable": false,
-   "unit": "rad",
-   "note": ""
-  },
-  {
-   "name": "global_eta",
-   "type": "list<element: float>",
-   "nullable": false,
-   "unit": "",
-   "note": ""
-  },
-  {
-   "name": "global_phi",
-   "type": "list<element: float>",
-   "nullable": false,
-   "unit": "rad",
-   "note": ""
-  },
-  {
-   "name": "eta_angle",
-   "type": "list<element: float>",
-   "nullable": false,
-   "unit": "rad",
-   "note": ""
-  },
-  {
-   "name": "phi_angle",
-   "type": "list<element: float>",
-   "nullable": false,
-   "unit": "rad",
    "note": ""
   },
   {

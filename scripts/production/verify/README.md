@@ -16,6 +16,8 @@ writers, converters or packagers.
 | `released_endpoint.py` | E1: P11 on the released tables (tracks, hit membership vs tracksummary, PFO edges and payload, cluster cells, calo cells, resources), both Pandora layouts; `mutation_suite` on released relations |
 | `chunk_verify.py` | E4: per-chunk verifier over the chunk's own shards and run-local intersections; per-chunk summaries; release-wide `reduce`; frozen production tracking bound (P5 rule per campaign: PU0 signed rule, PU200 no significant loss); `tracking-release`, the full-release P5 check after production; `--workers` reads runs in parallel processes (same result) |
 | `selftest_chunks.py` | self-test cases for chunk_verify (window arithmetic, multi-run fixture chunk, mutations, reduce) |
+| `extension_checks.py` | acceptance of released runs without a v22 pair, by blocks of runs (`chunk_verify.py extension-block`, settings from the launch record's `extension_acceptance`): per-event summary of the packaged tables, population tests against the reference block, tracking paired event by event with Release 1; one statistic (signed sum of ratios of per-event sums, variance over events), pass rule abs(z) <= z_crit with a two-sided Bonferroni bound over blocks x tests; injected faults for demonstrations (never binding) |
+| `selftest_extension.py` | synthetic release with Release 1 tables; clean blocks pass, every injected or built-in fault fails its result |
 
 Self-test (login node, about 1 min):
 
@@ -36,3 +38,12 @@ rule or another verifier (C1); P5 counts and input sha256 come from one explicit
 (`read_native_arm`, C2); each run's local event ids are range- and completeness-checked before the merge, run 1562
 clipped to entries 0-31 (C3); the full-release check fails on any P4, P6 or P7 failure outside the D2 fake-rate bins.
 Self-test: 185 cases pass (also `tests/unit/test_v23_verifier.py`).
+
+r10 table fixes (decisions 5a-5c, D15, D16): `inventory` requires zero-padded event ranges (`vlib.shard_name`);
+`schema` requires the footer keys `schema_version` and `table`; `tracker_columns` checks the Release 1 detector code
+of every hit and `hit_index`; `tracker_surfaces` checks the version's geometry table with chunk 0; the released
+endpoint fails if the dropped source goodnessOfPID is not 0.
+
+r10 extension (decision 6): `extension_checks.py`, `selftest_extension.py`, `chunk_verify.py extension-block`.
+PU0 runs outside runs 0-7 are accepted in blocks of 8 runs against block 0 and Release 1 tracking (population tests
+only from event 1,000,000, where Release 1 ends); the controller binds each block report.

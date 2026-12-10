@@ -6,8 +6,10 @@ recomputed independently.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -15,7 +17,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
-from vlib import (C_MM_PER_NS, FNAME, GROUP, INVALID_ID, Result, by_event, index_events, read, read_object, sha256, shards,
+from vlib import (C_MM_PER_NS, EVENT_DIGITS, FNAME, GROUP, HIT_INDEX_UNSET, INVALID_ID, Result, TRACKER_DETECTOR_RELEASE1,
+                  by_event, event_ids, index_events, read, read_object, sha256, geometry_file, shard_name, shards,
                   window_of, object_dir)
 
 COV5 = ["d0", "z0", "phi", "theta", "qop"]
@@ -25,7 +28,8 @@ COV5 = ["d0", "z0", "phi", "theta", "qop"]
 def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object_spec=None) -> Result:
     """Exactly one canonically named shard per object per window; no dotfiles, no dangling links.
     object_spec {obj: (prefix, first, last, chunk)} overrides the defaults per object (carried parent shards
-    keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last])."""
+    keep their parent's name and windows; windows are the chunk-aligned ones covering [first, last]).
+    A shard named under the release prefix needs the zero-padded event range (vlib.shard_name)."""
     spec = object_spec or {}
     r = Result("inventory", thresholds={"chunk_size": chunk_size, "events": [first_event, last_event],
                                         "prefix": prefix, "object_spec": {k: (v if isinstance(v, dict) else list(v))
@@ -59,6 +63,9 @@ def inventory(cand, objects, first_event, last_event, chunk_size, prefix, object
             if not m or m["obj"] != obj or m["group"] != GROUP[obj] or m["prefix"] != pfx:
                 r.fail(f"{obj}: non-canonical file {n}")
                 continue
+            if (obj not in spec or pfx == prefix) and n != shard_name(pfx, obj, int(m["a"]), int(m["b"])):
+                r.fail(f"{obj}: non-canonical file {n} (event range not zero-padded to {EVENT_DIGITS} digits)")
+                continue
             got.setdefault((int(m["a"]), int(m["b"])), []).append(n)
         for w in windows:
             r.examined += 1
@@ -81,7 +88,11 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
     for obj in objects:
         evs, prev = [], None
         for f in shards(cand, obj):
-            ev = read(f, ["event_id"]).column("event_id").to_numpy().astype(np.int64)
+            try:
+                ev = event_ids(read(f, ["event_id"]).column("event_id"))
+            except ValueError as e:
+                r.fail(f"{obj}: {f.name}: {e}")
+                continue
             w = window_of(f)
             if w and len(ev) and (ev.min() < w[0] or ev.max() > w[1]):
                 r.fail(f"{obj}: {f.name} has event ids outside its window")
@@ -108,18 +119,34 @@ def event_identity(cand, objects, first_event, last_event, expected_events=None,
 
 
 # ----------------------------------------------------------------------------------------------- schema
+_CONTRACT_STEM = re.compile(r"[A-Za-z0-9_]+")
+
+
 def schema(cand, objects, contract_dir, contract_names=None) -> Result:
-    """Footer of every shard equal to the frozen contract: names, order, types, nullability.
-    contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200)."""
+    """Footer of every shard equal to the frozen contract: names, order, types, nullability, and the footer keys
+    schema_version (the contract's) and table (<group>/<object>).
+    contract_names maps an object to its contract file stem (e.g. particles -> particles_pu200), a bare name.
+    info["contracts_read"] holds the sha256 of the contract bytes parsed (bound by the controller)."""
     r = Result("schema")
     names = contract_names or {}
+    read_ = r.info.setdefault("contracts_read", {})
     for obj in objects:
-        cpath = Path(contract_dir) / f"{names.get(obj, obj)}.json"
+        stem = str(names.get(obj, obj))
+        if not _CONTRACT_STEM.fullmatch(stem):
+            r.expected += 1
+            r.examined += 1
+            r.fail(f"{obj}: contract {stem!r} is not a bare contract name of {contract_dir}")
+            continue
+        cpath = Path(contract_dir) / f"{stem}.json"
         if not cpath.exists():
             r.skipped += 1
             r.details.append(f"{obj}: no contract")
             continue
-        contract = json.loads(cpath.read_text())["fields"]
+        raw = cpath.read_bytes()
+        read_[cpath.name] = hashlib.sha256(raw).hexdigest()
+        cdoc = json.loads(raw)
+        contract = cdoc["fields"]
+        r.thresholds.setdefault("schema_version", {})[obj] = cdoc.get("schema_version")
         for f in shards(cand, obj):
             r.expected += 1
             r.examined += 1
@@ -131,7 +158,16 @@ def schema(cand, objects, contract_dir, contract_names=None) -> Result:
                 diff = [f"missing {x}" for x in wn if x not in gn] + [f"extra {x}" for x in gn if x not in wn]
                 diff += [f"{g} != {w}" for g, w in zip(got, want) if g[0] == w[0] and g != w]
                 r.fail(f"{obj}: {f.name}: {diff[:5] or 'field order differs'}")
+                continue
+            footer_problem(r, f.name, s, cdoc, f"{GROUP[obj]}/{obj}")
     return r
+
+
+def footer_problem(r, name, s, cdoc, table):
+    meta = {k.decode(): v.decode() for k, v in (s.metadata or {}).items()}
+    want = {"schema_version": cdoc.get("schema_version"), "table": table}
+    if want["schema_version"] is None or any(meta.get(k) != v for k, v in want.items()):
+        r.fail(f"{name}: footer metadata {({k: meta.get(k) for k in want})} != {want}")
 
 
 # ----------------------------------------------------------------------------------------------- II.5
@@ -206,7 +242,7 @@ def links(cand, expected_events, objects=None) -> Result:
                 if bad:
                     r.fail(f"event {e}: simhit ids out of range ({ns}): {bad[:3]}")
         if "tracker_simhits" in g and pids is not None:
-            bad = [p for p in g["tracker_simhits"]["particle_id"] if p not in pids]
+            bad = [p for p in g["tracker_simhits"]["particle_id"] if p not in pids and p not in (None, 2**64 - 1)]   # no particle
             if bad:
                 r.fail(f"event {e}: simhit particle ids not in truth/particles: {bad[:3]}")
         for tobj in ("tracks", "truth_tracks"):
@@ -534,6 +570,138 @@ def identity(ref_dir, cand_dir, objects, n_events=None) -> Result:
                 if c in b.column_names and not _same(a.column(c)[ia[e]].as_py(), b.column(c)[ib[e]].as_py()):
                     r.fail(f"{obj} event {e}: column {c} differs")
                     break
+    return r
+
+
+# ----------------------------------------------------------------------------------------------- D16, 5a, 5b
+def _surface_key(vol, lay, surf):
+    return (vol.astype(np.uint64) << np.uint64(48)) | (lay.astype(np.uint64) << np.uint64(32)) | surf.astype(np.uint64)
+
+
+def _release1_code(vol):
+    lut = np.full(256, -1, dtype=np.int64)        # a volume outside the tracker matches no code
+    lut[list(TRACKER_DETECTOR_RELEASE1)] = list(TRACKER_DETECTOR_RELEASE1.values())
+    return lut[vol]
+
+
+def tracker_surfaces(version_dir, prefix, contract_dir, cand=None) -> Result:
+    """The version's geometry table (vlib.geometry_file). Unit = the file, each surface, and each shard of cand.
+      * fields and footer equal to the tracker_surfaces contract;
+      * per surface: unique key (volume_id, layer_id, surface_id), Release 1 detector code, u and v orthonormal
+        with n = u x v (1e-6), finite centre, thickness, pitches and cell counts > 0;
+      * every hit of cand's tracker_hits and tracker_simhits lies on a surface of the table, and no tracker_hits
+        cluster is larger than its surface's cell counts."""
+    r = Result("tracker_surfaces", expected=1, examined=1)
+    f = geometry_file(version_dir, prefix)
+    if not f.is_file():
+        r.fail(f"{f} missing")
+        return r
+    cdoc = json.loads((Path(contract_dir) / "tracker_surfaces.json").read_text())
+    raw = f.read_bytes()                            # one read: the bytes checked are the bytes hashed
+    r.info["sha256"] = hashlib.sha256(raw).hexdigest()
+    t = pq.read_table(pa.BufferReader(raw))
+    s = t.schema
+    if [(x.name, str(x.type), x.nullable) for x in s] != [(c["name"], c["type"], c["nullable"]) for c in cdoc["fields"]]:
+        r.fail(f"{f.name}: fields differ from the contract")
+        return r
+    footer_problem(r, f.name, s, cdoc, "geometry/tracker_surfaces")
+    col = lambda c: t.column(c).to_numpy()
+    r.expected += t.num_rows
+    r.examined += t.num_rows
+    if t.num_rows == 0:
+        r.fail(f"{f.name}: no surface")
+        return r
+    key = _surface_key(col("volume_id"), col("layer_id"), col("surface_id"))
+    uk, cnt = np.unique(key, return_counts=True)
+    bad = np.isin(key, uk[cnt > 1]) | (_release1_code(col("volume_id")) != col("detector"))
+    u, v, n = (np.stack([col(a + x) for x in "xyz"], 1) for a in "uvn")
+    with np.errstate(invalid="ignore"):
+        frame = np.maximum.reduce([np.abs(np.einsum("ij,ij->i", u, v)), np.linalg.norm(np.cross(u, v) - n, axis=1),
+                                   np.abs(np.linalg.norm(u, axis=1) - 1), np.abs(np.linalg.norm(v, axis=1) - 1)])
+        bad |= ~(frame <= 1e-6) | ~np.isfinite(np.stack([col("cx"), col("cy"), col("cz")], 1)).all(axis=1)
+        for c in ("thickness", "pitch0", "pitch1", "n_cells0", "n_cells1"):
+            bad |= ~(col(c) > 0)
+    for i in np.flatnonzero(bad):
+        r.fail(f"surface ({int(col('volume_id')[i])}, {int(col('layer_id')[i])}, {int(col('surface_id')[i])}): "
+               "duplicated, wrong detector code, frame not orthonormal, or a non-positive size")
+    if cand is None:
+        return r
+    order = np.argsort(key)
+    skey = key[order]
+    for obj in ("tracker_hits", "tracker_simhits"):
+        if not object_dir(cand, obj).is_dir():
+            continue
+        for sh in shards(cand, obj):
+            r.expected += 1
+            r.examined += 1
+            h = read(sh, ["volume_id", "layer_id", "surface_id"] + (["size_loc0", "size_loc1"] if obj == "tracker_hits" else []))
+            fl = lambda c: h.column(c).combine_chunks().flatten().to_numpy(zero_copy_only=False)
+            hk = _surface_key(fl("volume_id"), fl("layer_id"), fl("surface_id"))
+            pos = np.clip(np.searchsorted(skey, hk), 0, len(skey) - 1)
+            miss = skey[pos] != hk
+            if miss.any():
+                r.fail(f"{obj}: {sh.name}: {int(miss.sum())} hits on surfaces absent from the geometry table")
+            elif obj == "tracker_hits":
+                row = order[pos]
+                over = (fl("size_loc0") > col("n_cells0")[row]) | (fl("size_loc1") > col("n_cells1")[row])
+                if over.any():
+                    r.fail(f"{obj}: {sh.name}: {int(over.sum())} clusters larger than the surface's cell counts")
+    return r
+
+
+def _flat(t, col):
+    return t.column(col).combine_chunks().flatten().to_numpy(zero_copy_only=False)
+
+
+def tracker_columns(cand, objects=("tracker_hits", "tracker_simhits")) -> Result:
+    """Unit = (object, event).
+      * 5a: detector = Release 1 code of the hit's volume_id (one of the nine tracker volumes);
+      * 5b: tracker_simhits.hit_index is 0..n-1 over the simhits of one particle_id of the event in non-decreasing
+        true_time, and 65535 exactly for the simhits without particle_id."""
+    r = Result("tracker_columns", thresholds={"detector": {str(k): v for k, v in TRACKER_DETECTOR_RELEASE1.items()},
+                                              "hit_index_unset": HIT_INDEX_UNSET})
+    for obj in objects:
+        cols = ["event_id", "detector", "volume_id"] + \
+            (["hit_index", "particle_id", "true_time"] if obj == "tracker_simhits" else [])
+        for f in shards(cand, obj):
+            t = read(f, cols)
+            ev = t.column("event_id").to_numpy().astype(np.int64)
+            off = t.column("detector").combine_chunks().offsets.to_numpy()
+            row = np.repeat(np.arange(len(ev)), np.diff(off))
+            r.expected += len(ev)
+            r.examined += len(ev)
+            if any(not np.array_equal(np.diff(t.column(c).combine_chunks().offsets.to_numpy()), np.diff(off)) for c in cols[2:]):
+                r.fail(f"{obj} {f.name}: {cols[2:]} are not aligned hit by hit with detector")
+                continue
+            why = {}
+
+            def flag(mask, text):
+                for i in np.unique(row[mask]):
+                    why.setdefault(int(i), text)
+
+            det = _flat(t, "detector").astype(np.int64)
+            flag(_release1_code(_flat(t, "volume_id")) != det, "detector is not the Release 1 code of volume_id")
+            if obj == "tracker_simhits":
+                hi = _flat(t, "hit_index").astype(np.int64)
+                pid = t.column("particle_id").combine_chunks().flatten()
+                pidv = pid.fill_null(np.iinfo(np.uint64).max).to_numpy(zero_copy_only=False)
+                nopid = pidv == np.iinfo(np.uint64).max         # null or the writer's no-particle id
+                ttv = t.column("true_time").combine_chunks().flatten().fill_null(float("nan")).to_numpy(zero_copy_only=False)
+                flag(nopid != (hi == HIT_INDEX_UNSET), "hit_index 65535 does not coincide with a missing particle_id")
+                o = np.lexsort((hi, pidv, row))
+                o = o[~nopid[o]]
+                if len(o):
+                    first = np.ones(len(o), dtype=bool)
+                    first[1:] = (row[o][1:] != row[o][:-1]) | (pidv[o][1:] != pidv[o][:-1])
+                    for bad, text in ((first & (hi[o] != 0), "hit_index of a particle does not start at 0"),
+                                      (~first & (np.diff(hi[o], prepend=0) != 1), "hit_index of a particle is not 0..n-1")):
+                        flag(o[bad], text)
+                    with np.errstate(invalid="ignore"):
+                        flag(o[~first & ~(np.diff(ttv[o], prepend=0) >= 0)], "hit_index of a particle is not ordered in true_time")
+                        flag(o[~first & (np.diff(ttv[o], prepend=0) == 0) & (np.diff(o, prepend=0) < 0)],
+                             "simhits of a particle with equal true_time are not numbered in row order")
+            for i in sorted(why):
+                r.fail(f"{obj} event {int(ev[i])}: {why[i]}")
     return r
 
 

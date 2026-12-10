@@ -53,8 +53,6 @@ from pathlib import Path
 
 import numpy as np
 import pyarrow as pa
-from scipy.sparse import coo_matrix
-from scipy.sparse.csgraph import connected_components
 import pyarrow.parquet as pq
 import uproot
 import yaml
@@ -128,16 +126,26 @@ def _links(begin, end, index):
 
 def interactions(parents: list[list[int]], n: int) -> np.ndarray:
     """Interaction number per particle: connected parts of the parent/daughter graph, numbered in the
-    order of their lowest particle index (so the interaction of particle 0 is 0)."""
+    order of their lowest particle index (so the interaction of particle 0 is 0).
+
+    numpy only (v23 PU0 extension: the stage runs inside the reco image, which has no scipy): every particle
+    starts with its own index as label, each link passes the lower label to both ends, and labels are followed
+    to their own label, until nothing changes. The label is then the lowest index of the connected part. Equal
+    to scipy.sparse.csgraph.connected_components on the same graph (tests/unit/test_generator_particles.py)."""
     src = np.fromiter((i for i, ps in enumerate(parents) for _ in ps), dtype=np.int64)
     dst = np.fromiter((p for ps in parents for p in ps), dtype=np.int64)
-    graph = coo_matrix((np.ones(len(src), np.int8), (src, dst)), shape=(n, n))
-    _, labels = connected_components(graph, directed=False)
-    first = np.full(labels.max() + 1 if n else 0, n, dtype=np.int64)
-    np.minimum.at(first, labels, np.arange(n))
-    order = np.empty_like(first)
-    order[np.argsort(first)] = np.arange(len(first))
-    return order[labels].astype(np.uint16)
+    label = np.arange(n, dtype=np.int64)
+    while len(src):
+        low = np.minimum(label[src], label[dst])
+        new = label.copy()
+        np.minimum.at(new, src, low)
+        np.minimum.at(new, dst, low)
+        new = new[new]
+        if np.array_equal(new, label):
+            break
+        label = new
+    first = np.unique(label)                     # lowest index of each connected part, ascending
+    return np.searchsorted(first, label).astype(np.uint16)
 
 
 def generator_rows(gen_status: np.ndarray, inter: np.ndarray, scope: str) -> np.ndarray:

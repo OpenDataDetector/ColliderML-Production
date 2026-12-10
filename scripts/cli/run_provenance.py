@@ -345,6 +345,76 @@ def provenance_required_error(config: dict) -> str | None:
 
 
 # promotion journal (Codex re-review finding 5): <attempt dir>/promotion.json
+PRODUCTION_ROOTS = ("/global/cfs/cdirs/m4958/data/ColliderML",)
+# a version dir and the children the stages, the controller and run_stage write through (freeze and workers)
+VERSION_CHILDREN = ("", "runs", "parquet", "provenance", ".attempts", "logs", "configs", "geometry", "validation",
+                    "validation_reports")
+LAUNCH_RECORD_ENV = "COLLIDERML_LAUNCH_RECORD"
+LAUNCH_DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"
+
+
+def under_production_root(path) -> bool:
+    for p in {os.path.abspath(str(path)), os.path.realpath(str(path))}:
+        for root in PRODUCTION_ROOTS:
+            if p == root or p.startswith(root.rstrip("/") + "/"):
+                return True
+    return False
+
+
+def version_in_production(v) -> bool:
+    """Does anything written through this version dir land under a production root: the dir, a child the stages
+    write through, one numbered run dir, or an object dir (a link into production counts). Freeze, the record's
+    classification, the workers and the finalizer use this one rule."""
+    v = Path(v)
+    return any(under_production_root(v / x) for x in VERSION_CHILDREN) or \
+        any(under_production_root(r) for g in ("runs/*", "parquet/*", "parquet/*/*", "geometry/*", "provenance/*")
+            for r in v.glob(g))
+
+
+def launch_record_digest(rec: dict) -> str:
+    """Digest of a launch record, as v23_control.record_digest computes it."""
+    body = {k: v for k, v in rec.items() if k != "digest"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"), default=str).encode()).hexdigest()
+
+
+def launch_record_error(config: dict, env=None) -> str | None:
+    """A production version dir is written only under the launch record named by COLLIDERML_LAUNCH_RECORD with the
+    pinned digest COLLIDERML_LAUNCH_DIGEST (both exported by dispatch), and the record must cover the dir. Both
+    output bases (common.output_base_dir, output_base_dir) and a parquet_dir override are classified."""
+    env = os.environ if env is None else env
+    try:
+        bases = {b for b in ((config.get("common") or {}).get("output_base_dir"), config.get("output_base_dir")) if b}
+        vs = [Path(b) / config["campaign"] / config["dataset"] / config["version"] for b in sorted(bases)]
+    except (KeyError, TypeError):
+        return None
+    prod = [v for v in vs if (v / ".provenance_required").exists() or version_in_production(v)]
+    for k in ("parquet_dir", "debug_output_dir"):
+        if config.get(k) and any(under_production_root(x) for g in (".", "*", "*/*")
+                                 for x in ([config[k]] if g == "." else Path(config[k]).glob(g))):
+            return f"{k} {config[k]} lies under a production root: refused (outputs stay in the version dir)"
+    if not prod:
+        return None
+    if len(vs) > 1:
+        return f"output_base_dir and common.output_base_dir differ ({sorted(bases)}) for a production version; refusing"
+    v = prod[0]
+    path, pin = env.get(LAUNCH_RECORD_ENV), env.get(LAUNCH_DIGEST_ENV)
+    if not path or not pin:
+        return (f"{v} is a production version dir: it is written only under a frozen launch record "
+                f"({LAUNCH_RECORD_ENV} and {LAUNCH_DIGEST_ENV}, exported by v23_control.py dispatch); refusing")
+    try:
+        rec = json.loads(Path(path).read_bytes())
+    except (OSError, ValueError) as e:
+        return f"launch record {path}: {e}; refusing"
+    if not isinstance(rec, dict) or launch_record_digest(rec) != rec.get("digest") or rec.get("digest") != pin:
+        return f"launch record {path} does not have the pinned digest {pin}; refusing"
+    if version_in_production(v) and rec.get("mode") != "production":
+        return f"launch record {path} is mode {rec.get('mode')!r}: {v} lies under a production root; refusing"
+    dirs = {os.path.realpath(str(c.get("version_dir", ""))) for c in (rec.get("campaigns") or {}).values()}
+    if os.path.realpath(v) not in dirs:
+        return f"launch record {path} does not cover {v}; refusing"
+    return None
+
+
 JOURNAL = "promotion.json"
 
 
@@ -481,6 +551,7 @@ def build_record(*, config: dict, config_path, unit: int, rc: int, t_start: floa
         "effective_config_sha256": effective_config_sha256(config),
         "env_setup_redacted_sha256": redacted_sha256(env_setup_path),
         "git": git_state(repo) if repo else None,
+        "launch_digest": os.environ.get(LAUNCH_DIGEST_ENV) or None,
         "container": container,
         "image_id": image_id(container),
         "inputs": hash_paths(base, prov.get("inputs")),
