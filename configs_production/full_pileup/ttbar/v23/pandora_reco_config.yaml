@@ -38,6 +38,8 @@ work_root: /pscratch/sd/d/danieltm/colliderml_pandora_work   # per-slice work di
 reset_randgauss_per_event: true   # Daniel 2026-11-29: k4run gets K4ODD_RESET_RANDGAUSS_PER_EVENT=1, so each
                                   # event's calo response is independent of its predecessors (the image
                                   # tests the variable's presence only; testbed/v23_plan/r6)
+simple_timing_cut_all_contributions: true   # calorimeter time window on every contribution of a cell
+                                  # (k4GaudiPandora 380e64b; before, the first one skipped it)
 
 provenance:
   record: true

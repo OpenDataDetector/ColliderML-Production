@@ -766,6 +766,7 @@ def apply_input_manifest(rec: dict, manifest: str | None, production: bool) -> t
 
 CALO_RESET_KEY = "reset_randgauss_per_event"   # Pandora: K4ODD_RESET_RANDGAUSS_PER_EVENT in the k4run environment
 TRACK_CUT_KEY = "max_track_sigma_pop"          # Pandora: K4ODD_MAX_TRACK_SIGMA_POVERP in the k4run environment
+WINDOW_KEY = "simple_timing_cut_all_contributions"   # Pandora: DDCaloDigi's time window on every contribution
 
 
 def pandora_settings_problems(name: str, eff: dict, want: dict | None) -> list[str]:
@@ -784,10 +785,13 @@ def pandora_settings_problems(name: str, eff: dict, want: dict | None) -> list[s
         c = eff.get(TRACK_CUT_KEY)
         if isinstance(c, bool) or not isinstance(c, (int, float)) or float(c) != float(want[TRACK_CUT_KEY]):
             probs.append(f"{name}: {TRACK_CUT_KEY} = {c!r}, the spec requires {want[TRACK_CUT_KEY]!r}")
+    if eff.get(WINDOW_KEY) is not want.get(WINDOW_KEY):
+        probs.append(f"{name}: {WINDOW_KEY} = {eff.get(WINDOW_KEY)!r}, the spec requires {want.get(WINDOW_KEY)!r}")
     return probs
 
 
-def pandora_record_problems(frozen: bool | None, container_record: dict | None, track_cut: float | None = None) -> list[str]:
+def pandora_record_problems(frozen: bool | None, container_record: dict | None, track_cut: float | None = None,
+                            window: bool | None = None) -> list[str]:
     """A Pandora unit's pandora_slices.json must report the frozen switch and the k4run environment it implies, and,
     when a track cut is frozen, the K4ODD_MAX_TRACK_SIGMA_POVERP value k4run got."""
     if frozen is None:
@@ -807,6 +811,9 @@ def pandora_record_problems(frozen: bool | None, container_record: dict | None, 
             ok = False
         if not ok:
             probs.append(f"k4run K4ODD_MAX_TRACK_SIGMA_POVERP = {cv!r} does not match the frozen {TRACK_CUT_KEY} {track_cut!r}")
+    if window is not None and (cr.get(WINDOW_KEY) is not window or len(cr.get("k4run_window_args") or []) != (4 if window else 0)):
+        probs.append(f"pandora_slices.json {WINDOW_KEY} = {cr.get(WINDOW_KEY)!r} with k4run arguments "
+                     f"{cr.get('k4run_window_args')!r}, frozen {window!r}")
     return probs
 
 
@@ -971,6 +978,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
                 cr["stages"][stage][CALO_RESET_KEY] = eff.get(CALO_RESET_KEY)
                 if TRACK_CUT_KEY in ((spec.get("required_pandora_settings") or {}).get(cname) or {}):
                     cr["stages"][stage][TRACK_CUT_KEY] = eff.get(TRACK_CUT_KEY)
+                cr["stages"][stage][WINDOW_KEY] = eff.get(WINDOW_KEY)
                 problems += pandora_settings_problems(str(p), eff, (spec.get("required_pandora_settings") or {}).get(cname))
             if stage == "reco_tables":
                 cr["truth_tables"] = dict(raw.get("truth_tables") or {})
@@ -1192,7 +1200,8 @@ def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
             # the values the constructed seed finder reported (digi_provenance.json), not the config file
             bad += seed_settings.readback_problems(fz["seed_settings"], last.get("container_record"))
         if stage == "pandora_reco" and CALO_RESET_KEY in fz:
-            bad += pandora_record_problems(fz[CALO_RESET_KEY], last.get("container_record"), fz.get(TRACK_CUT_KEY))
+            bad += pandora_record_problems(fz[CALO_RESET_KEY], last.get("container_record"), fz.get(TRACK_CUT_KEY),
+                                           fz.get(WINDOW_KEY))
         st["state"] = "accepted" if not bad else "mismatch"
         if bad:
             st["why"] = bad

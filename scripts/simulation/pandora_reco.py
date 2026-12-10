@@ -29,6 +29,10 @@ no env knobs needed. Config keys (yaml):
                           first track state (default 999 = off). Images before sw:pr-9
                           write the covariance in ACTS order, so the cut reads var(phi) there: keep
                           999 for those (testbed/v23_plan/r10/trackcut, r10/actscov). v23: 0.15
+  simple_timing_cut_all_contributions
+                          true: DDCaloDigi applies its time window to every contribution of a cell (k4GaudiPandora
+                          380e64b and later). Passed to the four digitisers on the k4run command line and recorded;
+                          false or absent: nothing is passed
   input_name              input file name in the run dir (default: sim_with_tracks.root
                           if present, else edm4hep.root)
   processes               concurrent k4run processes for this run (default 1). k4run is
@@ -56,6 +60,9 @@ sys.path.insert(0, str(Path(__file__).parent))
 
 from utils.app_logging import setup_logging, TimingRecorder
 from utils.config import create_base_parser, load_config
+
+
+CALO_DIGITISERS = ("ECalBarrelDigi", "ECalEndcapDigi", "HCalBarrelDigi", "HCalEndcapDigi")   # k4ODD ODDreconstruction.py
 
 
 def _count_entries(path):
@@ -149,6 +156,11 @@ def run_pandora_reco(input_file, output_dir, config, logger):
         env["K4ODD_RESET_RANDGAUSS_PER_EVENT"] = "1"
     else:
         env.pop("K4ODD_RESET_RANDGAUSS_PER_EVENT", None)
+    window_all = getattr(config, "simple_timing_cut_all_contributions", False)
+    if not isinstance(window_all, bool):
+        raise ValueError(f"simple_timing_cut_all_contributions must be true or false, got {window_all!r}")
+    # k4run parses a boolean property with bool(str), so only "True" can be passed ("False" would also mean true)
+    window_args = [f"--{d}.SimpleTimingCutAllContributions=True" for d in CALO_DIGITISERS] if window_all else []
     if getattr(config, "preload_jemalloc", False):
         # jemalloc in k4run only: ~14% faster at PU200 with bit-identical output (2026-11-03).
         jemalloc = Path("/opt/libjemalloc.so.2")
@@ -190,7 +202,7 @@ def run_pandora_reco(input_file, output_dir, config, logger):
                f"--inputFile={input_file}",
                f"--outputFile={part}",
                f"--events={count}",
-               f"--IOSvc.FirstEventEntry={first}"]
+               f"--IOSvc.FirstEventEntry={first}", *window_args]
         penv = dict(env, K4ODD_OUTPUT_DIR=str(work))
         log = open(work / "k4run.log", "w")
         if i == 0:
@@ -229,6 +241,7 @@ def run_pandora_reco(input_file, output_dir, config, logger):
         rec = {"reset_randgauss_per_event": reset_rg,
                "k4run_env_K4ODD_RESET_RANDGAUSS_PER_EVENT": env.get("K4ODD_RESET_RANDGAUSS_PER_EVENT"),
                "k4run_env_K4ODD_MAX_TRACK_SIGMA_POVERP": env.get("K4ODD_MAX_TRACK_SIGMA_POVERP"),
+               "simple_timing_cut_all_contributions": window_all, "k4run_window_args": window_args,
                "input_file": str(input_file), "n_input_entries": n_input, "n_events": n_events,
                "n_slices": n_proc, "resources": resources, "status": status, "slices": slice_log}
         tmp = output_dir / ".pandora_slices.json.tmp"

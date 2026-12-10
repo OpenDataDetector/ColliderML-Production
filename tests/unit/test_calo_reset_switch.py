@@ -19,7 +19,8 @@ def test_v23_pandora_configs_set_the_switch():
     for camp in ("hard_scatter", "full_pileup"):
         c = yaml.safe_load((REPO / f"configs_production/{camp}/ttbar/v23/pandora_reco_config.yaml").read_text())
         assert c["reset_randgauss_per_event"] is True
-        assert spec["required_pandora_settings"][camp] == {"reset_randgauss_per_event": True, "max_track_sigma_pop": 0.15}
+        assert spec["required_pandora_settings"][camp] == {"reset_randgauss_per_event": True, "max_track_sigma_pop": 0.15,
+                                                           "simple_timing_cut_all_contributions": True}
         assert c["max_track_sigma_pop"] == 0.15
         assert vc.pandora_settings_problems(camp, c, spec["required_pandora_settings"][camp]) == []
 
@@ -106,3 +107,16 @@ def test_record_must_report_the_track_cut():
     assert vc.pandora_record_problems(True, good | {"k4run_env_K4ODD_MAX_TRACK_SIGMA_POVERP": None}, 0.15)
     assert vc.pandora_record_problems(True, good | {"k4run_env_K4ODD_MAX_TRACK_SIGMA_POVERP": "x"}, 0.15)
     assert vc.pandora_record_problems(True, good) == []      # no frozen cut (older records): not checked
+
+
+@pytest.mark.parametrize("val", [None, False, "true", 1])
+def test_freeze_and_record_bind_the_time_window(val):
+    want = {"reset_randgauss_per_event": True, "simple_timing_cut_all_contributions": True}
+    eff = {"reset_randgauss_per_event": True}
+    assert vc.pandora_settings_problems("x", eff | {"simple_timing_cut_all_contributions": val}, want)
+    assert vc.pandora_settings_problems("x", want, want) == []
+    good = {"reset_randgauss_per_event": True, "k4run_env_K4ODD_RESET_RANDGAUSS_PER_EVENT": "1",
+            "simple_timing_cut_all_contributions": True, "k4run_window_args": ["a", "b", "c", "d"]}
+    assert vc.pandora_record_problems(True, good, None, True) == []
+    assert vc.pandora_record_problems(True, good | {"simple_timing_cut_all_contributions": val}, None, True)
+    assert vc.pandora_record_problems(True, good | {"k4run_window_args": []}, None, True)
