@@ -89,7 +89,7 @@ def main() -> int:
     c = yaml.safe_load(Path(a.config).read_text())
     base = (c.get("common") or {}).get("output_base_dir") or c["output_base_dir"]
     vdir = Path(base) / c["campaign"] / c["dataset"] / c["version"]
-    if ((vdir / ".provenance_required").exists() or any(rp.under_production_root(vdir / x) for x in rp.VERSION_CHILDREN)) \
+    if ((vdir / ".provenance_required").exists() or rp.version_in_production(vdir)) \
             and not a.launch_record:
         print(f"{vdir} is a production version (.provenance_required or a production root): --launch-record is "
               "required, so the release conditions are checked before the marker; refusing")

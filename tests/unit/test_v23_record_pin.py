@@ -92,6 +92,8 @@ def test_v23_medium_first_block_stop(frozen, monkeypatch, capsys):
     assert vc.first_block_problems(rec, CAMP, "digitization", [0]) == [], "the sample itself (run 0)"
     got = vc.first_block_problems(rec, CAMP, "digitization", [0, 1, 2])
     assert got and "outside the frozen tracking sample" in got[0] and "tracking_bound.json missing" in got[0]
+    held = set()                                     # plan leaves the waiting units out
+    assert vc.first_block_problems(rec, CAMP, "digitization", [0, 1, 2], held) and held == {1, 2}
     assert vc.first_block_problems(rec, CAMP, "package_parquet", [1])
     assert vc.first_block_problems(rec, CAMP, vc.VERIFY, [1]) == []
     monkeypatch.setattr(vc, "tracking_bound_problems", lambda *a, **k: [])

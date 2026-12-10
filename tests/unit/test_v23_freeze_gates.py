@@ -87,6 +87,10 @@ def test_v23_h3_every_destination_decides_production(camp, tmp_path, capsys, mon
     reh.mkdir(parents=True)
     os.symlink(camp.version / "runs", reh / "runs")
     assert vc.is_production_record({"campaigns": {"c": {"version_dir": str(reh)}}}), "runs/ points into production"
+    one = tmp_path / "reh2" / "v23"                  # one numbered run dir linked into production
+    (one / "runs").mkdir(parents=True)
+    os.symlink(camp.version / "runs", one / "runs" / "17")
+    assert vc.is_production_record({"campaigns": {"c": {"version_dir": str(one)}}})
     assert vc.is_production_record({"campaigns": {"c": {"version_dir": str(tmp_path / "x"),
                                                         "verification_dir": str(camp.data / "verification")}}})
     assert vc.is_production_record({"campaigns": {}, "budget": {"ledger": str(camp.data / "l.jsonl")}})

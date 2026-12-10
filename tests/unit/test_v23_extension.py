@@ -449,8 +449,14 @@ def test_first_block_and_stop_rule_gate_dispatch(tmp_path, monkeypatch, ext):
     b.report(2)
     assert gate("digitization", late) == []
     stop = f2.with_suffix(".incomplete")             # a block check that did not finish stops dispatch and release
-    stop.touch()
-    assert gate("digitization", early) and vc.extension_release_problems(b.rec, CAMP)
+    stop.touch()                                     # a check that is still running stops no dispatch, only the release
+    assert gate("digitization", early) == [] and vc.extension_release_problems(b.rec, CAMP)
+    import os, time
+    os.utime(stop, (time.time() - vc.EXT_LIVE_S - 1,) * 2)                            # abandoned
+    assert gate("digitization", early)
+    stop.write_text("failed\n")                       # ended without a passing, bound report
+    held = set()
+    assert vc.extension_gate_problems(b.rec, CAMP, "digitization", early, held) and held == set(early)
     stop.unlink()
     ver = {}
     assert vc.extension_release_problems(b.rec, CAMP, ver) == [] and sorted(ver["extension_blocks"]) == ["0", "1", "2"]

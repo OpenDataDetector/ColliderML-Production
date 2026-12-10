@@ -200,7 +200,7 @@ def event_tracking(p, sim_pids, hit_particles, tracks, r1=None):
 def summary_columns() -> list[str]:
     cols = ["n_particles", "n_true_charged", "e_true", "e_true_barrel", "e_true_endcap", "n_generator",
             "n_simhits", "n_hits", "n_tracks", "n_vertices", "n_cells", "e_cells", "e_contrib", "n_clusters", "e_clusters",
-            "n_pfos", "e_pfos", "r1_present"]
+            "n_pfos", "e_pfos", "r1_present", "events_with_tracks", "n_vertices_with_tracks"]
     cols += [f"n_hits_{k}" for k in TRACKER]
     cols += [f"{q}_{k}" for k in CALO for q in ("n_cells", "e_cells", "e_contrib")]
     cols += [f"e_clusters_{k}" for k in REGION] + [f"e_pfos_{k}" for k in REGION]
@@ -252,6 +252,8 @@ def piece_summary(tables: dict, r1: dict | None, lo: int, hi: int):
                            ("n_tracks", "tracks", "qop"), ("n_vertices", "vertices", "vertex_id")):
         place(obj)
         put(name, obj, _lists(tables[obj], col)[0].astype(np.float64))
+    S["events_with_tracks"][:] = S["n_tracks"] > 0
+    S["n_vertices_with_tracks"][:] = np.where(S["n_tracks"] > 0, S["n_vertices"], 0)
     t = tables["tracker_hits"]; place("tracker_hits")
     ln, vol = _lists(t, "volume_id"); rows = _rows(ln)
     put("n_hits", "tracker_hits", ln.astype(np.float64))
@@ -347,7 +349,7 @@ def test_list() -> list[dict]:
         add(f"hits {k} per simhit", "population", (1, f"n_hits_{k}", "n_simhits"))
     add("hits per simhit", "population", (1, "n_hits", "n_simhits"))
     add("tracks per true charged particle", "population", (1, "n_tracks", "n_true_charged"))
-    add("vertices per event with tracks", "population", (1, "n_vertices", None))
+    add("vertices per event with tracks", "population", (1, "n_vertices_with_tracks", "events_with_tracks"))
     for k in CALO:
         add(f"cell energy / deposited energy {k}", "population", (1, f"e_cells_{k}", f"e_contrib_{k}"))
         add(f"cell energy {k} / true visible energy", "population", (1, f"e_cells_{k}", "e_true"))

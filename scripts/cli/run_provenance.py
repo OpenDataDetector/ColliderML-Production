@@ -361,6 +361,15 @@ def under_production_root(path) -> bool:
     return False
 
 
+def version_in_production(v) -> bool:
+    """Does anything written through this version dir land under a production root: the dir, a child the stages
+    write through, or one numbered run dir (a link into production counts). Freeze, the record's classification,
+    the workers and the finalizer use this one rule."""
+    v = Path(v)
+    return any(under_production_root(v / x) for x in VERSION_CHILDREN) or \
+        any(under_production_root(r) for r in (v / "runs").glob("*"))
+
+
 def launch_record_digest(rec: dict) -> str:
     """Digest of a launch record, as v23_control.record_digest computes it."""
     body = {k: v for k, v in rec.items() if k != "digest"}
@@ -377,10 +386,7 @@ def launch_record_error(config: dict, env=None) -> str | None:
         vs = [Path(b) / config["campaign"] / config["dataset"] / config["version"] for b in sorted(bases)]
     except (KeyError, TypeError):
         return None
-    # the version dir and the children a stage writes through (a runs/ link into production counts)
-    prod = [v for v in vs if (v / ".provenance_required").exists()
-            or any(under_production_root(v / x) for x in VERSION_CHILDREN)
-            or any(under_production_root(r) for r in (v / "runs").glob("*"))]     # a run dir linked into production
+    prod = [v for v in vs if (v / ".provenance_required").exists() or version_in_production(v)]
     for k in ("parquet_dir", "debug_output_dir"):
         if config.get(k) and under_production_root(config[k]):
             return f"{k} {config[k]} lies under a production root: refused (outputs stay in the version dir)"

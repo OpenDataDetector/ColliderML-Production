@@ -47,6 +47,7 @@ import socket
 import stat
 import subprocess
 import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -348,27 +349,20 @@ def rehearsal_relaxations(spec: dict) -> list[str]:
     return out
 
 
-def campaign_destinations(cr: dict) -> list[str]:
-    """Every directory a campaign's stages, verification and release steps write into."""
-    v = Path(cr.get("version_dir", ""))
-    out = [str(v / x) for x in rp.VERSION_CHILDREN]
-    out.append(str(cr.get("verification_dir") or v / "verification"))
-    return out
-
-
-def record_destinations(rec: dict) -> list[str]:
-    out = []
-    for cr in (rec.get("campaigns") or {}).values():
-        out += campaign_destinations(cr)
-    ledger = (rec.get("budget") or {}).get("ledger")
-    if ledger:
-        out.append(str(ledger))
+def production_destinations(campaigns, *paths) -> list[str]:
+    """The destinations under a production root, by path or realpath: the version dirs (rp.version_in_production)
+    and verification dirs of the campaigns, and the given paths (launch record, ledger)."""
+    out = [str(p) for p in paths if p and under_production_root(p)]
+    for cr in campaigns:
+        v = Path(cr.get("version_dir", ""))
+        out += [str(v)] * rp.version_in_production(v)
+        vd = cr.get("verification_dir") or v / "verification"
+        out += [str(vd)] * under_production_root(vd)
     return out
 
 
 def is_production_record(rec: dict) -> bool:
-    """Any destination under a production root, by path or by realpath."""
-    return any(under_production_root(d) for d in record_destinations(rec))
+    return bool(production_destinations((rec.get("campaigns") or {}).values(), (rec.get("budget") or {}).get("ledger")))
 
 
 def production_record_problems(rec: dict) -> list[str]:
@@ -874,11 +868,8 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
     if unresolved:          # fail closed: an unresolved destination is never a rehearsal
         print(f"freeze: version dir of {sorted(unresolved)} cannot be resolved ({list(unresolved.values())[0]}); refused")
         return 1
-    dests = [out]
-    for cname, d in vdirs.items():
-        dests += campaign_destinations({"version_dir": d, "verification_dir":
-                                        (spec["campaigns"][cname] or {}).get("verification_dir")})
-    production = any(under_production_root(d) for d in dests)
+    production = bool(production_destinations([{"version_dir": d, "verification_dir": (spec["campaigns"][c] or {}).get(
+        "verification_dir")} for c, d in vdirs.items()], out))
     purpose = (auth or {}).get("purpose")
     if production:
         if not auth:
@@ -1059,7 +1050,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
     rec["reference_manifest"], mprobs = reference_manifest_record(rec, spec, reference_manifest, production)
     rec["input_manifest"], iprobs = apply_input_manifest(rec, input_manifest, production)
     problems += mprobs + iprobs
-    actual = [d for d in record_destinations(rec) + [out] if under_production_root(d)]
+    actual = production_destinations(rec["campaigns"].values(), (rec.get("budget") or {}).get("ledger"), out)
     if actual and mode == "rehearsal":
         problems.append(f"destination {actual[0]} lies under a production root: a rehearsal freeze is refused")
     if mode == "production":
@@ -1217,15 +1208,6 @@ def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
     st["state"] = "interrupted" if status in ("started", "promoting", "interrupted") else "failed"
     st["why"] = [f"{status}/{last.get('return_code')}"]
     return st
-
-
-def _output_index(rec_: dict, base: Path) -> dict:
-    """realpath -> output entry of an accepted record."""
-    out = {}
-    for e in rec_.get("outputs") or []:
-        if e.get("realpath"):
-            out[e["realpath"]] = e
-    return out
 
 
 def _current(e: dict, base: Path) -> str | None:
@@ -1486,7 +1468,7 @@ def audit_unit(rec: dict, cr: dict, stage: str, unit: int, jobs, cache: dict) ->
         for s_ in stages:
             u = up(s_, r)
             if u["state"] == "accepted":
-                e = _output_index(u["rec"], runs_dir / str(r)).get(realpath)
+                e = next((e for e in u["rec"].get("outputs") or [] if e.get("realpath") == realpath), None)
                 if e:
                     return e, s_
         return None, None
@@ -1864,7 +1846,7 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
     if objs & {"tracks", "truth_tracks"}:
         mand |= {"shared_hits", "track_numeric_d6"}
     if objs & {"tracker_hits", "tracker_simhits"}:
-        mand |= {"tracker_columns"} | ({"tracker_surfaces"} if i == 0 else set())
+        mand |= {"tracker_columns"} | ({"tracker_surfaces"} if 0 in units_of(cr, "package_parquet") else set())
     if "vertices" in objs:
         mand |= {"vertices_content", "vertex_links_vs_source", "vertex_link_event_coverage", "vertices_vs_ntuple",
                  "vertex_truth_links"}
@@ -1883,7 +1865,7 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
         probs.append("another verifier")
     if meta.get("launch_digest") != rec["digest"]:
         probs.append("not bound to this launch record")
-    if i == 0 and objs & {"tracker_hits", "tracker_simhits"}:     # geometry: chunk 0's manifest entry (D16)
+    if "tracker_surfaces" in mand:      # every chunk's hits are checked against the table chunk 0 recorded (D16)
         ts = [r for r in doc.get("results") or [] if isinstance(r, dict) and r.get("check") == "tracker_surfaces"]
         if not geometry or len(ts) != 1 or (ts[0].get("info") or {}).get("sha256") != geometry.get("sha256"):
             probs.append("the geometry table verified is not the one chunk 0 recorded")
@@ -1959,7 +1941,7 @@ def verification_current(rec: dict, cr: dict, i: int, jobs=None) -> tuple[bool, 
     if st["state"] != "accepted":
         return False, [f"chunk {i} packaging {st['state']}"]
     produced = {k: m["sha256"] for k, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items()}
-    probs = verification_report_problems(rec, cr, i, doc, produced, (st["rec"].get("container_record") or {}).get("geometry"))
+    probs = verification_report_problems(rec, cr, i, doc, produced, chunk0_geometry(rec, cr, jobs))
     if not sf.exists() or (doc.get("meta") or {}).get("summary_sha256") != sha256_file(sf):
         probs.append("summary missing or changed since the report")
     return not probs, probs
@@ -1996,8 +1978,9 @@ def unit_dispatch_problems(rec: dict, cr: dict, stage: str, u: int, jobs, cache:
     return probs
 
 
-def first_block_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
-    """First-block stop: units outside the frozen tracking sample wait for the sample's bound, passing P5 result."""
+def first_block_problems(rec: dict, cname: str, stage: str, units, held: set | None = None) -> list[str]:
+    """First-block stop: units outside the frozen tracking sample wait for the sample's bound, passing P5 result.
+    held: filled with the units that wait (plan leaves them out)."""
     sample = (rec.get("frozen_tracking_sample") or {}).get(cname)
     if rec.get("require_tracking_bound") is not True or not sample or stage == VERIFY:
         return []
@@ -2013,6 +1996,8 @@ def first_block_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
     tprobs = tracking_bound_problems(rec, cname, tb)
     if not tprobs:
         return []
+    if held is not None:
+        held |= set(outside)
     return [f"{stage}: {len(outside)} unit(s) outside the frozen tracking sample (e.g. {outside[0]}) wait for the "
             f"sample's bound P5 result ({tb}): {tprobs[0]}"]
 
@@ -2237,11 +2222,10 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
         for path, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():   # the shards on disk
             if not os.path.isfile(path) or os.path.getsize(path) != m.get("size"):
                 why.append(f"{Path(path).name} missing or changed since packaging")
-        if not ok or why:
-            nover.append(f"chunk {i}: {why[0] if why else ''}")
-        for path, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():
             if Path(path).parent.name in EXT_OBJECTS:
                 want[os.path.realpath(path)] = m["sha256"]
+        if not ok or why:
+            nover.append(f"chunk {i}: {why[0] if why else ''}")
     if nover:
         probs.append(f"block {k}: {len(nover)} chunk(s) without a current passing verification, e.g. {nover[0]}")
     read = {os.path.realpath(p_): h for p_, h in (meta.get("shards") or {}).items()}
@@ -2293,15 +2277,18 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
     return probs
 
 
-def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[str]:
+def extension_gate_problems(rec: dict, cname: str, stage: str, units, held: set | None = None) -> list[str]:
     """First-block gate and stop rule: a unit outside the runs of the reference and first blocks (ext_early_runs) is
-    dispatched only when both blocks have bound, passing reports and no block report fails."""
+    dispatched only when both blocks have bound, passing reports and no block report fails. held: filled with the
+    units that wait (plan leaves them out)."""
     ea = ext_settings(rec, cname)
     if not ea:
         return []
     cr = camp(rec, cname)
     failed = ext_stopped(cr)
     if failed:
+        if held is not None:
+            held |= set(units)
         return [f"{stage}: acceptance of {failed[0]} failed or did not finish ({len(failed)} block(s)): the campaign "
                 "stops for a decision; no further unit is dispatched"]
     if stage == VERIFY:                         # verification is held only by the stop rule
@@ -2312,16 +2299,34 @@ def extension_gate_problems(rec: dict, cname: str, stage: str, units) -> list[st
     for k in ((ea["reference_block"], ea["first_block"]) if outside else ()):
         why = extension_block_problems(rec, cname, k, None, jobs, ref)
         if why:
+            if held is not None:
+                held |= set(outside)
             return [f"{stage}: {len(outside)} unit(s) outside the reference and first blocks (e.g. {outside[0]}) wait for "
                     f"the acceptance of block {k}: {why[0]}"]
     return []
 
 
-def ext_stopped(cr: dict) -> list[str]:
-    """Block reports that fail, and block checks that did not finish (block<k>.incomplete)."""
+EXT_LIVE_S = 900      # a running block check touches its marker every 30 s; older than this it was abandoned
+
+
+def _ext_live(marker: Path) -> bool:
+    """Is the check of this marker still running? A finished one that did not pass has written "failed"."""
+    try:
+        return marker.stat().st_size == 0 and time.time() - marker.stat().st_mtime < EXT_LIVE_S
+    except FileNotFoundError:       # removed since the listing: the check passed
+        return True
+
+
+def ext_stopped(cr: dict, live: bool = False) -> list[str]:
+    """Block reports that fail, and block checks that did not finish (block<k>.incomplete). A check that is still
+    running (_ext_live) stops nothing, as before it started; live=True lists it too (release)."""
     vd = ext_paths(cr, 0)[0].parent
-    failed = [f.name for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))]
+    marks = sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))
+    running = {f.stem for f in marks if _ext_live(f)}
+    failed = [f.name for f in marks if live or f.stem not in running]
     for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].json")):
+        if f.stem in running and not live:          # being written; its marker says failed if it does not pass
+            continue
         try:
             d = json.loads(f.read_text())
             if d.get("all_pass") is not True or result_invariant_problems(d):
@@ -2337,7 +2342,7 @@ def extension_release_problems(rec: dict, cname: str, ver: dict | None = None) -
     if not ea:
         return []
     cr, jobs, ref, shas = camp(rec, cname), live_jobs(), {}, {}
-    probs = [f"block check {x} did not finish" for x in ext_stopped(cr) if x.endswith(".incomplete")]
+    probs = [f"block check {x} did not finish" for x in ext_stopped(cr, live=True) if x.endswith(".incomplete")]
     for k in range(ext_n_blocks(cr, ea)):
         g = {}
         why = extension_block_problems(rec, cname, k, g, jobs, ref)
@@ -2380,14 +2385,24 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
     if k != ea["reference_block"]:
         cmd += ["--reference-summary", str(ext_paths(cr, ea["reference_block"])[1])]
     marker = out.with_suffix(".incomplete")      # removed only when the new report binds and passes
-    marker.touch()
-    with open(log, "w") as fh:
-        fh.write(" ".join(cmd) + "\n")
-        fh.flush()
-        rc = subprocess.run(cmd, stdout=fh, stderr=subprocess.STDOUT).returncode
-    why = extension_block_problems(rec, cname, k, None, jobs)
-    if rc == 0 and not why:
-        marker.unlink()
+    marker.write_text("")
+    passed = False
+    try:
+        with open(log, "w") as fh:
+            fh.write(" ".join(cmd) + "\n")
+            fh.flush()
+            p = subprocess.Popen(cmd, stdout=fh, stderr=subprocess.STDOUT)
+            while p.poll() is None:
+                marker.touch()
+                try:
+                    p.wait(30)
+                except subprocess.TimeoutExpired:
+                    pass
+        rc = p.returncode
+        why = extension_block_problems(rec, cname, k, None, jobs)
+        passed = rc == 0 and not why
+    finally:
+        marker.unlink() if passed else marker.write_text("failed\n")
     print(f"extension-block {cname} {k}: verifier rc {rc}, report "
           f"{'bound and passing' if not why else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and not why) else 1
@@ -2555,9 +2570,14 @@ def _meta_files(v: Path, finalized: bool) -> tuple[dict, list[str]]:
     return out, probs
 
 
+def chunk0_geometry(rec, cr, jobs) -> dict | None:
+    """The geometry entry (path, sha256, source_sha256) of chunk 0's accepted packaging record."""
+    return ((unit_state(rec, cr, "package_parquet", 0, jobs).get("rec") or {}).get("container_record") or {}).get("geometry")
+
+
 def geometry_problems(rec, cr, jobs) -> list[str]:
     """geometry/ holds exactly the table chunk 0 recorded, made from run 0's accepted tracker_surfaces.csv."""
-    g = ((unit_state(rec, cr, "package_parquet", 0, jobs).get("rec") or {}).get("container_record") or {}).get("geometry")
+    g = chunk0_geometry(rec, cr, jobs)
     files = [os.path.realpath(f) for f in _tree_files(Path(cr["version_dir"]) / "geometry")]
     if not g:
         need = set(cr["objects"]) & {"tracker_hits", "tracker_simhits"}
@@ -2603,7 +2623,7 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
                     probs.append(f"{stage} {u}: {why}")
     probs += geometry_problems(rec, cr, jobs)
     chunks = units_of(cr, "package_parquet")
-    produced, geometry = {}, None
+    produced, geometry = {}, chunk0_geometry(rec, cr, jobs)
     for i in chunks:
         st = unit_state(rec, cr, "package_parquet", i, jobs)
         if st["state"] != "accepted":
@@ -2611,8 +2631,6 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
             continue
         for f, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():
             produced[f] = {"chunk": i, "size": m["size"], "sha256_manifest": m["sha256"]}
-        if i == 0:
-            geometry = (st["rec"].get("container_record") or {}).get("geometry")
         probs += [f"audit: {p_}" for p_ in audit_unit(rec, cr, "package_parquet", i, jobs, cache)]
     carried = {f: {"object": o, **m} for o, fs in cr["carried"].items() for f, m in fs.items()}
     present = [str(p_) for p_ in _tree_files(v / "parquet")]
@@ -2714,6 +2732,9 @@ def release_problems(rec, cname, verification_dir, decision_files, jobs_n, final
     probs += dprobs
     meta_files, mprobs = _meta_files(v, finalized)
     probs += mprobs
+    if {os.path.realpath(v / r): h for r, h in meta_files.items() if r.startswith("geometry/")} != \
+            ({os.path.realpath(geometry["path"]): geometry["sha256"]} if geometry else {}):
+        probs.append("the geometry files to publish are not exactly the table chunk 0 recorded")
     return probs, {"files": files, "sha": sha, "produced": produced, "ver": ver, "dec": dec, "meta_files": meta_files}
 
 
@@ -3038,23 +3059,28 @@ def rehash_problems(rec: dict, cname: str, path: Path, got: dict | None = None) 
     probs = []
     if doc.get("schema") != REHASH_SCHEMA or doc.get("campaign") != cname or doc.get("launch_digest") != rec["digest"]:
         probs.append("not a re-hash receipt of this campaign and launch record")
-    if doc.get("all_match") is not True or doc.get("n_mismatches") != 0 or doc.get("errors"):
+    if doc.get("all_match") is not True or doc.get("n_mismatches") != 0 or doc.get("mismatches") != [] \
+            or doc.get("errors") != []:
         probs.append("the re-hash found files that differ from the launch record")
     if doc.get("n_files") != len(want) or doc.get("expected_sha256") != hashlib.sha256(canonical(want)).hexdigest():
         probs.append("the re-hash covered another file set than the launch record's")
     st = doc.get("stat") if isinstance(doc.get("stat"), dict) else {}
-    changed = sorted(set(st) ^ set(want)) + [f for f in want if _stat3(f) is None or _stat3(f) != st.get(f)]
+    ro, now = is_production_record(rec), {}
+    for f in want:
+        now[f] = _stat3(f, ro)
+    changed = sorted(set(st) ^ set(want)) + [f for f in want if now[f] is None or now[f] != st.get(f)]
     if changed:                         # the files re-hashed are still those files, read-only
         probs.append(f"{len(changed)} file(s) changed, replaced or made writable since the re-hash, e.g. {changed[0]}")
     return probs
 
 
-def _stat3(f) -> list | None:
+def _stat3(f, read_only: bool) -> list | None:
+    """[size, mtime_ns, inode]; None when missing or, for a production record, writable."""
     try:
         st = os.stat(f)
     except OSError:
         return None
-    return None if st.st_mode & 0o222 and rp.under_production_root(f) else [st.st_size, st.st_mtime_ns, st.st_ino]
+    return None if read_only and st.st_mode & 0o222 else [st.st_size, st.st_mtime_ns, st.st_ino]
 
 
 def release_inventory(rec, cname, out, verification_dir, decision_files, jobs_n) -> int:
@@ -3224,6 +3250,10 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
     if not (v / rp.FREEZE).exists():
         probs.append(f"{v / rp.FREEZE} missing: the version must stay frozen after finalization")
     probs += verification_receipt_problems(rec, cname, man)
+    links = [p_ for p_ in [v / "parquet"] + [v / "parquet" / r for r, m in man["files"].items() if m["kind"] == "produced"]
+             if p_.is_symlink()]        # a moved relative link would resolve elsewhere
+    if links:
+        probs.append(f"{len(links)} produced path(s) are symlinks, e.g. {links[0]}: publication moves real files only")
     if not probs:
         probs += _check_tree_against(man, v / "parquet", jobs_n)
         probs += _check_meta_against(man, v)
@@ -3237,7 +3267,7 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
     intent = tgt.parent / f".{tgt.name}.publishing.{txid}.intent"
     for rel, m in man["files"].items():
         p_ = v / "parquet" / rel
-        if m["kind"] == "produced" and not p_.is_symlink():
+        if m["kind"] == "produced":
             os.chmod(p_, 0o444)
     tgt.parent.mkdir(parents=True, exist_ok=True)
     txrec = {"from": str(v), "manifest_digest": man["digest"], "txid": txid, "host": socket.gethostname(),
@@ -3557,8 +3587,11 @@ def main(argv=None) -> int:
                 n_bad += bool(probs)
             print(f"audit {a.campaign}/{a.stage}: {len(us) - n_bad} of {len(us)} units bound to accepted inputs")
             return 1 if n_bad else 0
-        todo, blocked = [], []
+        todo, blocked, held = [], [], set()
+        waits = [f(rec, a.campaign, a.stage, us, held) for f in (first_block_problems, extension_gate_problems)]
         for u in us:
+            if u in held:
+                continue
             if a.stage == VERIFY:
                 if verification_current(rec, cr, u, jobs)[0]:
                     continue
@@ -3572,14 +3605,16 @@ def main(argv=None) -> int:
                 blocked.append(f"{a.stage} {u}: {probs[:3]}")
             else:
                 todo.append(u)
-        if publication_root_problems(rec, a.out):
-            print("\n".join(publication_root_problems(rec, a.out)))
+        hit = publication_root_problems(rec, a.out)
+        if hit:
+            print("\n".join(hit))
             return 1
         Path(a.out).write_text("".join(f"{u}\n" for u in todo))
-        for b in blocked:
+        for b in [x for w in waits for x in w] + blocked:
             print(b)
-        print(f"plan {a.campaign}/{a.stage}: {len(todo)} unit(s) to run -> {a.out}; {len(blocked)} blocked")
-        return 1 if blocked else 0
+        print(f"plan {a.campaign}/{a.stage}: {len(todo)} unit(s) to run -> {a.out}; {len(blocked)} blocked, "
+              f"{len(held)} waiting for a gate")
+        return 1 if blocked or (held and not todo) else 0
     if a.cmd == "reconcile":
         return reconcile(rec, a.campaign, a.apply, a.purge_failed)
     if a.cmd == "budget":

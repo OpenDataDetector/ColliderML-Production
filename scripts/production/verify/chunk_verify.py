@@ -105,7 +105,7 @@ import pyarrow.parquet as pq  # noqa: E402
 sys.path.insert(0, str(HERE))
 import checks  # noqa: E402
 from released_endpoint import released_endpoint  # noqa: E402
-from vlib import C_MM_PER_NS, FNAME, GROUP, Result, by_event, object_dir, read_object, shard_name, write_results  # noqa: E402
+from vlib import C_MM_PER_NS, FNAME, GROUP, Result, by_event, geometry_file, object_dir, read_object, shard_name, write_results  # noqa: E402
 
 BLOCK_CHUNKS = 50          # homogeneity block (PU200: 20 blocks of 5000 events; PU0: 1 chunk per block when < 50 chunks)
 HOMOGENEITY_Z = 5.0
@@ -422,8 +422,9 @@ def verify_chunk(release_root, prefix, chunk_index, chunk_size, release_events, 
         trk_tables = tuple(o for o in ("tracker_hits", "tracker_simhits") if o in objects)
         if trk_tables:
             res.append(_guard("tracker_columns", checks.tracker_columns, view, trk_tables))
-            if chunk_index == 0:
-                # the version's one geometry table is written with chunk 0 and verified with it
+            if chunk_index == 0 or geometry_file(release_root, prefix).is_file():
+                # the version's one geometry table is written with chunk 0; every chunk's hits are checked against it
+                # (the controller needs this result, except in a rehearsal without chunk 0)
                 res.append(_guard("tracker_surfaces", checks.tracker_surfaces, release_root, prefix, contracts_dir, view))
         if truth_base is not None and "particles" in objects and "particles" not in carried:
             res.append(_guard("truth_base_superset", truth_base_superset, view, truth_base, (a, b)))
