@@ -454,7 +454,9 @@ def test_first_block_and_stop_rule_gate_dispatch(tmp_path, monkeypatch, ext):
     import os, time
     os.utime(stop, (time.time() - vc.EXT_LIVE_S - 1,) * 2)                            # abandoned
     assert gate("digitization", early)
-    stop.write_text("failed\n")                       # ended without a passing, bound report
+    stop.write_text("retry")                         # a running retry of a failed block: still stopped
+    assert gate("digitization", early)
+    stop.write_text("failed")                        # ended without a passing, bound report
     held = set()
     assert vc.extension_gate_problems(b.rec, CAMP, "digitization", early, held) and held == set(early)
     stop.unlink()

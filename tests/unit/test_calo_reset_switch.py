@@ -116,7 +116,8 @@ def test_freeze_and_record_bind_the_time_window(val):
     assert vc.pandora_settings_problems("x", eff | {"simple_timing_cut_all_contributions": val}, want)
     assert vc.pandora_settings_problems("x", want, want) == []
     good = {"reset_randgauss_per_event": True, "k4run_env_K4ODD_RESET_RANDGAUSS_PER_EVENT": "1",
-            "simple_timing_cut_all_contributions": True, "k4run_window_args": ["a", "b", "c", "d"]}
+            "simple_timing_cut_all_contributions": True, "k4run_window_args": vc.WINDOW_ARGS[::-1]}
     assert vc.pandora_record_problems(True, good, None, True) == []
     assert vc.pandora_record_problems(True, good | {"simple_timing_cut_all_contributions": val}, None, True)
-    assert vc.pandora_record_problems(True, good | {"k4run_window_args": []}, None, True)
+    for args in ([], vc.WINDOW_ARGS[:1] * 4, vc.WINDOW_ARGS[:3]):
+        assert vc.pandora_record_problems(True, good | {"k4run_window_args": args}, None, True)

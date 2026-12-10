@@ -99,10 +99,8 @@ def sha256_file(p) -> str:
     return rp.sha256_file(p)
 
 
-def canonical(d) -> bytes:
-    return json.dumps(d, sort_keys=True, separators=(",", ":"), default=str).encode()
-
-
+canonical = vm.canonical
+_manifest_digest = vm.manifest_digest
 record_digest = rp.launch_record_digest
 
 
@@ -767,6 +765,7 @@ def apply_input_manifest(rec: dict, manifest: str | None, production: bool) -> t
 CALO_RESET_KEY = "reset_randgauss_per_event"   # Pandora: K4ODD_RESET_RANDGAUSS_PER_EVENT in the k4run environment
 TRACK_CUT_KEY = "max_track_sigma_pop"          # Pandora: K4ODD_MAX_TRACK_SIGMA_POVERP in the k4run environment
 WINDOW_KEY = "simple_timing_cut_all_contributions"   # Pandora: DDCaloDigi's time window on every contribution
+WINDOW_ARGS = sorted(f"--{d}Digi.SimpleTimingCutAllContributions=True" for d in ("ECalBarrel", "ECalEndcap", "HCalBarrel", "HCalEndcap"))
 
 
 def pandora_settings_problems(name: str, eff: dict, want: dict | None) -> list[str]:
@@ -811,7 +810,7 @@ def pandora_record_problems(frozen: bool | None, container_record: dict | None, 
             ok = False
         if not ok:
             probs.append(f"k4run K4ODD_MAX_TRACK_SIGMA_POVERP = {cv!r} does not match the frozen {TRACK_CUT_KEY} {track_cut!r}")
-    if window is not None and (cr.get(WINDOW_KEY) is not window or len(cr.get("k4run_window_args") or []) != (4 if window else 0)):
+    if window is not None and (cr.get(WINDOW_KEY) is not window or sorted(cr.get("k4run_window_args") or []) != (WINDOW_ARGS if window else [])):
         probs.append(f"pandora_slices.json {WINDOW_KEY} = {cr.get(WINDOW_KEY)!r} with k4run arguments "
                      f"{cr.get('k4run_window_args')!r}, frozen {window!r}")
     return probs
@@ -1965,6 +1964,10 @@ def unit_dispatch_problems(rec: dict, cr: dict, stage: str, u: int, jobs, cache:
         st = unit_state(rec, cr, "package_parquet", u, jobs)
         if st["state"] != "accepted":
             return [f"verify {u}: chunk packaging is {st['state']}"]
+        g = chunk0_geometry(rec, cr, jobs)
+        if 0 in units_of(cr, "package_parquet") and {"tracker_hits", "tracker_simhits"} & set(cr["objects"]) \
+                and not (g and os.path.isfile(g["path"])):
+            return [f"verify {u}: waits for chunk 0, which writes the geometry table its hits are checked against"]
         probs += audit_unit(rec, cr, "package_parquet", u, jobs, cache)
         ok, _ = verification_current(rec, cr, u, jobs)
         if ok:
@@ -2318,23 +2321,24 @@ def extension_gate_problems(rec: dict, cname: str, stage: str, units, held: set 
 EXT_LIVE_S = 900      # a running block check touches its marker every 30 s; older than this it was abandoned
 
 
-def _ext_live(marker: Path) -> bool:
-    """Is the check of this marker still running? A finished one that did not pass has written "failed"."""
+def _ext_live(marker: Path, states=("",)) -> bool:
+    """Is a check of this marker running, in one of these states: "" the first check of the block, "retry" one after
+    a failure (the block stays failed until it passes)? A finished check that did not pass has written "failed"."""
     try:
-        return marker.stat().st_size == 0 and time.time() - marker.stat().st_mtime < EXT_LIVE_S
+        return marker.read_text() in states and time.time() - marker.stat().st_mtime < EXT_LIVE_S
     except FileNotFoundError:       # removed since the listing: the check passed
         return True
 
 
-def ext_stopped(cr: dict, live: bool = False) -> list[str]:
-    """Block reports that fail, and block checks that did not finish (block<k>.incomplete). A check that is still
-    running (_ext_live) stops nothing, as before it started; live=True lists it too (release)."""
+def ext_stopped(cr: dict) -> list[str]:
+    """Block reports that fail, and block checks that did not finish (block<k>.incomplete). The first check of a
+    block stops nothing while it runs (_ext_live), as before it started."""
     vd = ext_paths(cr, 0)[0].parent
     marks = sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))
     running = {f.stem for f in marks if _ext_live(f)}
-    failed = [f.name for f in marks if live or f.stem not in running]
+    failed = [f.name for f in marks if f.stem not in running]
     for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].json")):
-        if f.stem in running and not live:          # being written; its marker says failed if it does not pass
+        if f.stem in running:          # being written; its marker says failed if it does not pass
             continue
         try:
             d = json.loads(f.read_text())
@@ -2351,7 +2355,7 @@ def extension_release_problems(rec: dict, cname: str, ver: dict | None = None) -
     if not ea:
         return []
     cr, jobs, ref, shas = camp(rec, cname), live_jobs(), {}, {}
-    probs = [f"block check {x} did not finish" for x in ext_stopped(cr, live=True) if x.endswith(".incomplete")]
+    probs = [f"block check {f.name} is running or did not pass" for f in sorted(ext_paths(cr, 0)[0].parent.glob("*.incomplete"))]
     for k in range(ext_n_blocks(cr, ea)):
         g = {}
         why = extension_block_problems(rec, cname, k, g, jobs, ref)
@@ -2394,7 +2398,12 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
     if k != ea["reference_block"]:
         cmd += ["--reference-summary", str(ext_paths(cr, ea["reference_block"])[1])]
     marker = out.with_suffix(".incomplete")      # removed only when the new report binds and passes
-    marker.write_text("")
+    v = Path(cr["version_dir"])
+    with rp.ControlLock(v, "extension-block"):          # exclusive with the finalizer's .freeze and with another check
+        if (v / rp.FREEZE).exists() or (marker.exists() and _ext_live(marker, ("", "retry"))):
+            print(f"extension-block {cname} {k}: the version is frozen or another check of the block runs; refused")
+            return 1
+        marker.write_text("retry" if {out.name, marker.name} & set(ext_stopped(cr)) else "")
     passed = False
     try:
         with open(log, "w") as fh:
@@ -2411,7 +2420,7 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
         why = extension_block_problems(rec, cname, k, None, jobs)
         passed = rc == 0 and not why
     finally:
-        marker.unlink() if passed else marker.write_text("failed\n")
+        marker.unlink() if passed else marker.write_text("failed")
     print(f"extension-block {cname} {k}: verifier rc {rc}, report "
           f"{'bound and passing' if not why else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and not why) else 1
@@ -2556,10 +2565,6 @@ def release_preflight(rec, cname, published_root, min_free_inodes) -> list[str]:
     return probs
 
 
-def _manifest_digest(man: dict) -> str:
-    return hashlib.sha256(canonical({k: v for k, v in man.items() if k != "digest"})).hexdigest()
-
-
 def _tree_files(root: Path) -> list[Path]:
     return sorted(p for p in root.rglob("*") if p.is_file() or p.is_symlink())
 
@@ -2581,7 +2586,8 @@ def _meta_files(v: Path, finalized: bool) -> tuple[dict, list[str]]:
 
 def chunk0_geometry(rec, cr, jobs) -> dict | None:
     """The geometry entry (path, sha256, source_sha256) of chunk 0's accepted packaging record."""
-    return ((unit_state(rec, cr, "package_parquet", 0, jobs).get("rec") or {}).get("container_record") or {}).get("geometry")
+    st = unit_state(rec, cr, "package_parquet", 0, jobs)
+    return ((st.get("rec") or {}).get("container_record") or {}).get("geometry") if st["state"] == "accepted" else None
 
 
 def geometry_problems(rec, cr, jobs) -> list[str]:
@@ -2767,7 +2773,7 @@ def tracking_reference_files(vdir: str, runs: list[int], objects=None) -> list[P
     return out
 
 
-def freeze_tracking_reference(spec: dict, cname: str, runs: list[int], hash_files: bool = True) -> tuple[dict | None, list[str]]:
+def freeze_tracking_reference(spec: dict, cname: str, runs: list[int]) -> tuple[dict | None, list[str]]:
     """P5 reference population (v22) of a campaign: its directory and the sha256 of every per-run table of the frozen
     sample, recorded at freeze so the release gate can bind the reference the P5 report compared against."""
     ref = (spec.get("tracking_reference") or {}).get(cname)
@@ -2778,7 +2784,7 @@ def freeze_tracking_reference(spec: dict, cname: str, runs: list[int], hash_file
     if empty or not files:
         return None, [f"{cname}: tracking_reference {ref}: no table for {len(empty)} run/object pair(s), e.g. {empty[:3]}"]
     return {"version_dir": os.path.realpath(ref),
-            "inputs_sha256": {str(f): (sha256_file(f) if hash_files else None) for f in files}}, []
+            "inputs_sha256": {str(f): sha256_file(f) for f in files}}, []
 
 
 def tracking_population_problems(rec: dict, cname: str, meta: dict, jobs=None, resolved: dict | None = None,
@@ -3074,10 +3080,8 @@ def rehash_problems(rec: dict, cname: str, path: Path, got: dict | None = None) 
     if doc.get("n_files") != len(want) or doc.get("expected_sha256") != hashlib.sha256(canonical(want)).hexdigest():
         probs.append("the re-hash covered another file set than the launch record's")
     st = doc.get("stat") if isinstance(doc.get("stat"), dict) else {}
-    ro, now = is_production_record(rec), {}
-    for f in want:
-        now[f] = _stat3(f, ro)
-    changed = sorted(set(st) ^ set(want)) + [f for f in want if now[f] is None or now[f] != st.get(f)]
+    ro = is_production_record(rec)
+    changed = sorted(set(st) ^ set(want)) + [f for f in want if (_stat3(f, ro) or 0) != st.get(f)]
     if changed:                         # the files re-hashed are still those files, read-only
         probs.append(f"{len(changed)} file(s) changed, replaced or made writable since the re-hash, e.g. {changed[0]}")
     return probs
@@ -3259,7 +3263,7 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
     if not (v / rp.FREEZE).exists():
         probs.append(f"{v / rp.FREEZE} missing: the version must stay frozen after finalization")
     probs += verification_receipt_problems(rec, cname, man)
-    links = [p_ for p_ in [v / "parquet"] + [v / "parquet" / r for r, m in man["files"].items() if m["kind"] == "produced"]
+    links = [p_ for p_ in [v / "parquet"] + [x for d in ("parquet", "geometry") for x in (v / d).glob("*")] + [v / "parquet" / r for r, m in man["files"].items() if m["kind"] == "produced"]
              if p_.is_symlink()]        # a moved relative link would resolve elsewhere
     if links:
         probs.append(f"{len(links)} produced path(s) are symlinks, e.g. {links[0]}: publication moves real files only")
@@ -3623,7 +3627,7 @@ def main(argv=None) -> int:
             print(b)
         print(f"plan {a.campaign}/{a.stage}: {len(todo)} unit(s) to run -> {a.out}; {len(blocked)} blocked, "
               f"{len(held)} waiting for a gate")
-        return 1 if blocked or (held and not todo) else 0
+        return 1 if (blocked or held) and not todo else 0
     if a.cmd == "reconcile":
         return reconcile(rec, a.campaign, a.apply, a.purge_failed)
     if a.cmd == "budget":

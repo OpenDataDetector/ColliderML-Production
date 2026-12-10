@@ -834,9 +834,9 @@ def package_chunk(
             raise RuntimeError("tracker_surfaces needs schema_version (the geometry table carries the footer keys)")
         try:
             src = run_dirs[0] / tg.SOURCE_NAME
-            gfile = tg.write(src, out_base.parent, dataset_name_dot, schema_version, compression)
+            gfile, source_sha = tg.write(src, out_base.parent, dataset_name_dot, schema_version, compression)
             geometry = {"path": str(gfile), "size": gfile.stat().st_size, "sha256": _sha256(gfile),
-                        "source": str(src), "source_sha256": _sha256(src)}
+                        "source": str(src), "source_sha256": source_sha}
             logger.info("geometry table %s", gfile)
         except Exception:
             for tmp_f, _ in pending:

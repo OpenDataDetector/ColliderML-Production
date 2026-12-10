@@ -363,11 +363,12 @@ def under_production_root(path) -> bool:
 
 def version_in_production(v) -> bool:
     """Does anything written through this version dir land under a production root: the dir, a child the stages
-    write through, or one numbered run dir (a link into production counts). Freeze, the record's classification,
-    the workers and the finalizer use this one rule."""
+    write through, one numbered run dir, or an object dir (a link into production counts). Freeze, the record's
+    classification, the workers and the finalizer use this one rule."""
     v = Path(v)
     return any(under_production_root(v / x) for x in VERSION_CHILDREN) or \
-        any(under_production_root(r) for r in (v / "runs").glob("*"))
+        any(under_production_root(r) for g in ("runs/*", "parquet/*", "parquet/*/*", "geometry/*", "provenance/*")
+            for r in v.glob(g))
 
 
 def launch_record_digest(rec: dict) -> str:
@@ -388,7 +389,8 @@ def launch_record_error(config: dict, env=None) -> str | None:
         return None
     prod = [v for v in vs if (v / ".provenance_required").exists() or version_in_production(v)]
     for k in ("parquet_dir", "debug_output_dir"):
-        if config.get(k) and under_production_root(config[k]):
+        if config.get(k) and any(under_production_root(x) for g in (".", "*", "*/*")
+                                 for x in ([config[k]] if g == "." else Path(config[k]).glob(g))):
             return f"{k} {config[k]} lies under a production root: refused (outputs stay in the version dir)"
     if not prod:
         return None
@@ -405,6 +407,8 @@ def launch_record_error(config: dict, env=None) -> str | None:
         return f"launch record {path}: {e}; refusing"
     if not isinstance(rec, dict) or launch_record_digest(rec) != rec.get("digest") or rec.get("digest") != pin:
         return f"launch record {path} does not have the pinned digest {pin}; refusing"
+    if version_in_production(v) and rec.get("mode") != "production":
+        return f"launch record {path} is mode {rec.get('mode')!r}: {v} lies under a production root; refusing"
     dirs = {os.path.realpath(str(c.get("version_dir", ""))) for c in (rec.get("campaigns") or {}).values()}
     if os.path.realpath(v) not in dirs:
         return f"launch record {path} does not cover {v}; refusing"

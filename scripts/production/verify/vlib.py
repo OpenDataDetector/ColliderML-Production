@@ -140,26 +140,12 @@ def index_events(table: pa.Table):
     return idx, sorted(dups)
 
 
-def row(table: pa.Table, i: int, columns) -> dict:
-    return {c: table.column(c)[i].as_py() for c in columns}
-
-
 def write_results(results: list[Result], out: Path, meta: dict | None = None) -> dict:
     out.parent.mkdir(parents=True, exist_ok=True)
     doc = {"meta": meta or {}, "results": [r.to_dict() for r in results],
            "all_pass": all(r.passed for r in results)}
     out.write_text(json.dumps(doc, indent=1, default=str) + "\n")
     return doc
-
-
-def git_rev(path: Path) -> str | None:
-    head = Path(path) / ".git"
-    try:
-        import subprocess
-        return subprocess.run(["git", "-C", str(path), "rev-parse", "HEAD"], capture_output=True,
-                              text=True).stdout.strip() or None
-    except OSError:
-        return None
 
 
 def env_info() -> dict:

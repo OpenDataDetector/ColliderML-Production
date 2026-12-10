@@ -108,7 +108,7 @@ ENDCAP = [18, 4, 9, 50.0, 0.0, 500.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.
 
 
 def test_geometry_table_from_the_surface_file(tmp_path):
-    t = tg.read_source(_surfaces(tmp_path, [ENDCAP, BARREL]))
+    t, _ = tg.read_source(_surfaces(tmp_path, [ENDCAP, BARREL]))
     assert t.schema == tg.SCHEMA and t.num_rows == 2
     assert t.column("volume_id").to_pylist() == [17, 18] and t.column("detector").to_pylist() == [1, 2]   # sorted, Release 1 codes
     row = {c: t.column(c)[0].as_py() for c in t.column_names}
@@ -119,7 +119,8 @@ def test_geometry_table_from_the_surface_file(tmp_path):
 def test_geometry_table_is_one_file_per_version_with_footer(tmp_path):
     src = _surfaces(tmp_path / "run0", [BARREL, ENDCAP])
     v = tmp_path / "c" / "d" / "v23"
-    f = tg.write(src, v, "c.d.v23", tt.SCHEMA_VERSION)
+    f, sha = tg.write(src, v, "c.d.v23", tt.SCHEMA_VERSION)
+    assert sha == hashlib.sha256(src.read_bytes()).hexdigest()
     assert f == v / "geometry" / "tracker_surfaces" / "c.d.v23.geometry.tracker_surfaces.parquet"
     assert f == vlib.geometry_file(v, "c.d.v23") and [p.name for p in f.parent.iterdir()] == [f.name]
     t = pq.read_table(f)
@@ -127,7 +128,7 @@ def test_geometry_table_is_one_file_per_version_with_footer(tmp_path):
     assert m["schema_version"] == tt.SCHEMA_VERSION and m["table"] == "geometry/tracker_surfaces"
     assert "strip length" in json.loads(m["column_notes"])["pitch1"]
     before = f.read_bytes()
-    assert tg.write(src, v, "c.d.v23", tt.SCHEMA_VERSION) == f and f.read_bytes() == before     # same geometry: kept
+    assert tg.write(src, v, "c.d.v23", tt.SCHEMA_VERSION) == (f, sha) and f.read_bytes() == before     # same geometry: kept
     other = list(BARREL); other[15] = 0.3
     with pytest.raises(RuntimeError, match="differs"):                                           # another geometry: refused
         tg.write(_surfaces(tmp_path / "run1", [other, ENDCAP]), v, "c.d.v23", tt.SCHEMA_VERSION)

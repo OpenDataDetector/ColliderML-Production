@@ -33,7 +33,6 @@ while they take their unit lock and reconcile holds while it reclaims locks.
 import argparse
 import datetime
 import glob
-import hashlib
 import json
 import os
 import re
@@ -53,12 +52,7 @@ GROUP = {"particles": "truth", "tracker_simhits": "truth", "generator_particles"
 PUBLISHED = {"particles_full": "particles", "particles_completed": "particles"}
 
 
-def sha256(p):
-    h = hashlib.sha256()
-    with open(p, "rb") as f:
-        for b in iter(lambda: f.read(1 << 22), b""):
-            h.update(b)
-    return h.hexdigest()
+sha256 = rp.sha256_file
 
 
 def layout(obj):

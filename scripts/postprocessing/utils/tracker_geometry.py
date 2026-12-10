@@ -10,6 +10,8 @@ The verifier (verify/checks.py tracker_surfaces) checks the table.
 from __future__ import annotations
 
 import csv
+import hashlib
+import io
 import os
 from pathlib import Path
 
@@ -42,23 +44,24 @@ COLUMN_NOTES = {
 }
 
 
-def read_source(path: Path) -> pa.Table:
-    """tracker_surfaces.csv -> the geometry table, sorted by (volume_id, layer_id, surface_id)."""
-    with open(path, newline="") as f:
-        rd = csv.reader(f)
-        if next(rd) != SOURCE_COLUMNS:
-            raise RuntimeError(f"{path}: header is not {SOURCE_COLUMNS}")
-        rows = sorted(([int(x) for x in r[:3]] + [float(x) for x in r[3:18]] + [int(x) for x in r[18:]] for r in rd),
-                      key=lambda r: r[:3])
+def read_source(path: Path) -> tuple[pa.Table, str]:
+    """tracker_surfaces.csv -> the geometry table, sorted by (volume_id, layer_id, surface_id), and the sha256 of
+    the bytes it was made from (one read)."""
+    raw = Path(path).read_bytes()
+    rd = csv.reader(io.StringIO(raw.decode(), newline=""))
+    if next(rd) != SOURCE_COLUMNS:
+        raise RuntimeError(f"{path}: header is not {SOURCE_COLUMNS}")
+    rows = sorted(([int(x) for x in r[:3]] + [float(x) for x in r[3:18]] + [int(x) for x in r[18:]] for r in rd),
+                  key=lambda r: r[:3])
     cols = dict(zip(SOURCE_COLUMNS, zip(*rows))) if rows else {c: [] for c in SOURCE_COLUMNS}
     cols["detector"] = [tt.TRACKER_VOLUME_DETECTOR_CODES[v] for v in cols["volume_id"]]
-    return pa.table({f.name: pa.array(cols[f.name], type=f.type) for f in SCHEMA}, schema=SCHEMA)
+    return pa.table({f.name: pa.array(cols[f.name], type=f.type) for f in SCHEMA}, schema=SCHEMA), hashlib.sha256(raw).hexdigest()
 
 
-def write(source: Path, version_dir: Path, prefix: str, schema_version: str, compression: str = "snappy") -> Path:
-    """Write the geometry table of the version from one run's tracker_surfaces.csv; returns its path. An existing
-    table is kept only if equal: a different geometry under the same version is an error."""
-    table = read_source(source)
+def write(source: Path, version_dir: Path, prefix: str, schema_version: str, compression: str = "snappy") -> tuple[Path, str]:
+    """Write the geometry table of the version from one run's tracker_surfaces.csv; returns its path and the sha256
+    of the source bytes. An existing table is kept only if equal: another geometry under the version is an error."""
+    table, source_sha = read_source(source)
     table = table.replace_schema_metadata(
         tt.table_metadata(SCHEMA, "geometry", "tracker_surfaces", schema_version, COLUMN_NOTES).metadata)
     out = Path(version_dir) / "geometry" / "tracker_surfaces" / f"{prefix}.geometry.tracker_surfaces.parquet"
@@ -66,9 +69,9 @@ def write(source: Path, version_dir: Path, prefix: str, schema_version: str, com
         old = pq.read_table(out)
         if not (old.equals(table) and old.schema.metadata == table.schema.metadata):
             raise RuntimeError(f"{out} exists and differs from the table of {source}")
-        return out
+        return out, source_sha
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
     pq.write_table(table, tmp, compression=compression)
     os.replace(tmp, out)
-    return out
+    return out, source_sha
