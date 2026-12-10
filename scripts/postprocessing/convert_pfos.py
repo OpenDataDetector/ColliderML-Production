@@ -28,7 +28,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from utils.jagged import flat, lists, nested_lists, offsets_of, open_tree, ranges
+from utils.jagged import ROW_GROUP_EVENTS, flat, lists, nested_lists, offsets_of, open_tree, ranges
 from utils.parquet_schemas import PFOS_PARQUET_TYPES, CALO_CLUSTERS_PARQUET_TYPES
 
 logger = logging.getLogger(__name__)
@@ -128,7 +128,7 @@ def process_chunk(tree, entry_start, entry_stop, coll_ids_cache):
     return pfos, clusters
 
 
-def convert_tables(input_path: Path, max_events: int = -1, event_id_offset: int = 0, chunk: int = 200,
+def convert_tables(input_path: Path, max_events: int = -1, event_id_offset: int = 0, chunk: int = 64,
                    event_ids=None) -> tuple[pa.Table, pa.Table]:
     """The pfos and calo_clusters tables of one file.
 
@@ -153,8 +153,8 @@ def convert_tables(input_path: Path, max_events: int = -1, event_id_offset: int 
 def convert_file(input_path: Path, out_pfos: Path, out_clusters: Path, *args, **kwargs) -> int:
     """convert_tables, written to the two paths."""
     pfos, clusters = convert_tables(input_path, *args, **kwargs)
-    pq.write_table(pfos, out_pfos, compression="zstd")
-    pq.write_table(clusters, out_clusters, compression="zstd")
+    pq.write_table(pfos, out_pfos, compression="zstd", row_group_size=ROW_GROUP_EVENTS)
+    pq.write_table(clusters, out_clusters, compression="zstd", row_group_size=ROW_GROUP_EVENTS)
     return pfos.num_rows
 
 

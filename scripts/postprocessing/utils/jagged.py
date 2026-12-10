@@ -7,14 +7,46 @@ read of at least 4 MiB, whatever its size: 622 MB for the 24 kB of event numbers
 """
 from __future__ import annotations
 
+import atexit
+import weakref
+
 import awkward as ak
 import numpy as np
 import pyarrow as pa
 
 
+def keep_freed_memory() -> None:
+    """Tell glibc to keep freed memory in the process. Large arrays otherwise go back to the kernel after every chunk
+    of events and are cleared again on the next use: with 64 table processes on one node that was 70% of the CPU time."""
+    import ctypes
+    import os
+    if os.environ.get("COLLIDERML_DEFAULT_MALLOC"):
+        return
+    libc = ctypes.CDLL(None)
+    libc.mallopt(-4, 0)               # M_MMAP_MAX: no separate mappings
+    libc.mallopt(-1, 2 ** 31 - 1)     # M_TRIM_THRESHOLD
+    libc.mallopt(-2, 64 << 20)        # M_TOP_PAD
+
+
+# Events per row group of the run tables: the packager reads the row groups of one chunk, not the whole run.
+ROW_GROUP_EVENTS = 128
+
+_open_files: weakref.WeakSet = weakref.WeakSet()
+
+
+@atexit.register
+def _close_files() -> None:
+    """uproot's close waits for a reader thread. When the garbage collector closes a file during interpreter shutdown,
+    that thread no longer runs and the process never ends, so every file is closed before shutdown."""
+    for f in list(_open_files):
+        f.close()
+
+
 def open_tree(path, name: str = "events"):
     import uproot
-    return uproot.open(open(path, "rb", buffering=0))[name]
+    f = uproot.open(open(path, "rb", buffering=0)).file
+    _open_files.add(f)
+    return f.root_directory[name]
 
 
 def flat(arr) -> tuple[np.ndarray, np.ndarray]:

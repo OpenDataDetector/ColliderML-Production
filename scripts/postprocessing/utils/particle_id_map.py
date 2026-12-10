@@ -157,19 +157,24 @@ class RunParticleMap:
 
         ev = particles.column("event_id").to_numpy().astype(np.int64)
         n_entries = int(ev.max()) + 1 if len(ev) else 0
-        mc = open_tree(sim_file).arrays(list(_MC_BRANCHES.values()) + [_MC_STATUS_BRANCH],
-                                                    entry_stop=n_entries, library="np")
+        tree = open_tree(sim_file)
+        branches = list(_MC_BRANCHES.values()) + [_MC_STATUS_BRANCH]
+        chunk, mc = -1, {}                                   # the events are read 64 at a time
         self.maps: dict[int, np.ndarray] = {}
         ambiguous = total = 0
         cols = {f: particles.column(f) for f in ("particle_id",) + _KEY_FIELDS}
-        for row, e in enumerate(ev):
+        for row in np.argsort(ev, kind="stable"):
+            row, e = int(row), int(ev[row])
             nat = {f: np.asarray(cols[f][row].values) for f in _KEY_FIELDS}
             pid = np.asarray(cols["particle_id"][row].values, dtype=np.int64)
             if len(pid) and not np.array_equal(pid, np.arange(len(pid))):
                 # The map is indexed by native id; it must be the dense 0..N-1 index.
                 raise RuntimeError(f"event {e}: native particle_id is not 0..N-1")
-            mce = {f: mc[b][e] for f, b in _MC_BRANCHES.items()}
-            mce["generator_status"] = mc[_MC_STATUS_BRANCH][e]
+            if e // 64 != chunk:
+                chunk = e // 64
+                mc = tree.arrays(branches, entry_start=64 * chunk, entry_stop=min(64 * chunk + 64, n_entries), library="np")
+            mce = {f: mc[b][e % 64] for f, b in _MC_BRANCHES.items()}
+            mce["generator_status"] = mc[_MC_STATUS_BRANCH][e % 64]
             self.maps[int(e)], amb = match_event(nat, mce)
             ambiguous += amb
             total += len(pid)

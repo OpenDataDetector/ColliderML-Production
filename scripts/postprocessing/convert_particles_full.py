@@ -57,7 +57,7 @@ import pyarrow.parquet as pq
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from utils.jagged import lists, nested_lists, offsets_of, open_tree, ranges  # noqa: E402
+from utils.jagged import ROW_GROUP_EVENTS, keep_freed_memory, lists, nested_lists, offsets_of, open_tree, ranges  # noqa: E402
 from utils.particle_id_map import RunParticleMap  # noqa: E402
 
 logger = logging.getLogger("particles_full")
@@ -76,6 +76,7 @@ OPTIONAL_INT_COLUMNS = ("color_a", "color_b")   # absent from EDM4hep files writ
 CREATED_IN_SIMULATION_BIT = 30
 RELEASE1_STATUS = (0, 1, 2)  # Geant4 particles, final state, decayed in the generator
 GEN = "generator_particles"
+CHUNK = 64   # events read at once
 GEN_COLUMNS = ["event_id", "particle_id", "interaction", "pdg_id", "generator_status", "mass", "energy", "charge",
                "vx", "vy", "vz", "time", "px", "py", "pz", "endpoint_x", "endpoint_y", "endpoint_z",
                "color_a", "color_b", "parent_ids", "daughter_ids"]
@@ -239,8 +240,7 @@ def convert_run(run_dir: Path, args) -> tuple[Path, int]:
     br = ([f"{M}/{M}.PDG"] + [f"{M}/{M}.{b}" for b in FLOAT_BRANCHES.values()] + [f"{M}/{M}.{b}" for b in int_branches.values()]
           + [f"{M}/{M}.parents_begin", f"{M}/{M}.parents_end", f"_{M}_parents/_{M}_parents.index",
              f"{M}/{M}.daughters_begin", f"{M}/{M}.daughters_end", f"_{M}_daughters/_{M}_daughters.index"])
-    a = tree.arrays(br, entry_stop=stop, library="np")
-    n_events = len(a[f"{M}/{M}.PDG"])
+    n_events = tree.num_entries if stop is None else min(stop, tree.num_entries)
     if not args.particles_full_table:
         acts = {}                                   # generator_particles only: no ACTS columns needed
     elif args.parent_particles_dir:
@@ -258,13 +258,16 @@ def convert_run(run_dir: Path, args) -> tuple[Path, int]:
     gen = {k: [] for k in GEN_COLUMNS} if args.generator_particles != "off" else None
     n_acts_missing = 0
     for e in range(n_events):
-        g = lambda name: a[f"{M}/{M}.{name}"][e]
+        if e % CHUNK == 0:
+            a = tree.arrays(br, entry_start=e, entry_stop=min(e + CHUNK, n_events), library="np")
+        i = e % CHUNK
+        g = lambda name: a[f"{M}/{M}.{name}"][i]
         n = len(g("PDG"))
         f = {k: np.asarray(g(b), dtype=np.float32) for k, b in FLOAT_BRANCHES.items()}
         ints = {k: np.asarray(g(b), dtype=np.int32) if k in int_branches else np.zeros(n, np.int32)
                 for k, b in INT_BRANCHES.items()}
-        parents = _links(g("parents_begin"), g("parents_end"), a[f"_{M}_parents/_{M}_parents.index"][e])
-        daughters = _links(g("daughters_begin"), g("daughters_end"), a[f"_{M}_daughters/_{M}_daughters.index"][e])
+        parents = _links(g("parents_begin"), g("parents_end"), a[f"_{M}_parents/_{M}_parents.index"][i])
+        daughters = _links(g("daughters_begin"), g("daughters_end"), a[f"_{M}_daughters/_{M}_daughters.index"][i])
         p2 = f["px"].astype(np.float64) ** 2 + f["py"].astype(np.float64) ** 2 + f["pz"].astype(np.float64) ** 2
         energy = np.sqrt(p2 + f["mass"].astype(np.float64) ** 2).astype(np.float32)
         d0 = np.full(n, np.nan, np.float32); z0 = np.full(n, np.nan, np.float32); vp = np.zeros(n, np.uint16)
@@ -343,13 +346,14 @@ def write_table(table: pa.Table, run_dir: Path, obj: str, n_events: int) -> Path
     out_dir = run_dir / obj
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = out_dir / f".{obj}.partial.parquet"
-    pq.write_table(table, tmp)
+    pq.write_table(table, tmp, row_group_size=ROW_GROUP_EVENTS)
     final = out_dir / f"{obj}_000000-{n_events:06d}.parquet"
     os.replace(tmp, final)
     return final
 
 
 def main() -> int:
+    keep_freed_memory()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)-8s %(name)-14s %(message)s")
     args = load_config(build_parser().parse_args())
     run_dir = args.output / str(args.output_subdir) if args.output_subdir else args.output
