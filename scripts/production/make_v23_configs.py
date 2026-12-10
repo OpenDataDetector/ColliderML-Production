@@ -216,7 +216,9 @@ def build(src, dst, kind, base):
         t = t.rstrip("\n") + (
             "\nreset_randgauss_per_event: true   # Daniel 2026-11-29: k4run gets K4ODD_RESET_RANDGAUSS_PER_EVENT=1, so each\n"
             "                                  # event's calo response is independent of its predecessors (the image\n"
-            "                                  # tests the variable's presence only; testbed/v23_plan/r6)\n")
+            "                                  # tests the variable's presence only; testbed/v23_plan/r6)\n"
+            "simple_timing_cut_all_contributions: true   # calorimeter time window on every contribution of a cell\n"
+            "                                  # (k4GaudiPandora 380e64b; before, the first one skipped it)\n")
     if campaign == "hard_scatter" and kind in ("tracking", "pandora", "reco_tables"):
         t = sub_once(r"^(\s*)n_runs: 8\b.*$", lambda m: m.group(1) + f"n_runs: {PU0_RUNS}                 # all Release 1 PU0 runs "
                      "(Daniel 2026-12-06)", t, dst)
