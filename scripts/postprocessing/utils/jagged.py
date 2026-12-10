@@ -31,6 +31,15 @@ def keep_freed_memory() -> None:
 # Events per row group of the run tables: the packager reads the row groups of one chunk, not the whole run.
 ROW_GROUP_EVENTS = 128
 
+
+
+def write_run_table(table: pa.Table, path) -> None:
+    """Write a table of one run. The packager reads it and writes the published file with its own settings, so this one only
+    has to be quick to write and to read: no dictionaries (most columns hold few repeated values) and LZ4."""
+    import pyarrow.parquet as pq
+    pq.write_table(table, path, row_group_size=ROW_GROUP_EVENTS, use_dictionary=False, compression="lz4")
+
+
 _open_files: weakref.WeakSet = weakref.WeakSet()
 
 

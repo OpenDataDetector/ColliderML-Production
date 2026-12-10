@@ -67,14 +67,19 @@ import sys
 import traceback
 from pathlib import Path
 
-import numpy as np
-import pyarrow.parquet as pq
-import yaml
+# numpy asks the kernel for huge pages (MADV_HUGEPAGE) for large arrays, from 4 MiB. With much of the memory in the page cache the
+# kernel may then reclaim or compact memory while the process waits: 162 to 171 s of system time per run of 1,024 events instead of 17 s
+# (Geant5, docs/benchmarks/tables_waiting.md). numpy reads this variable when it is imported.
+os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
+
+import numpy as np  # noqa: E402
+import pyarrow.parquet as pq  # noqa: E402
+import yaml  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from convert_calo_digi import convert_table as calo_cells_table  # noqa: E402
 from convert_pfos import convert_tables as pfo_and_cluster_tables  # noqa: E402
-from utils.jagged import ROW_GROUP_EVENTS, keep_freed_memory, open_tree  # noqa: E402
+from utils.jagged import keep_freed_memory, open_tree, write_run_table  # noqa: E402
 
 ALL_OBJECTS = ("calo_cells", "calo_clusters", "pfos")
 DEFAULT_RECO_INPUT = "reco_edm4hep.root"
@@ -247,7 +252,7 @@ def _convert_sources(srcs: list[Path], sim_file: Path, max_events: int, run_dir:
             # while another event is missing (Codex audit 2026-10-01, finding 1).
             dup = np.unique(ev[np.r_[False, np.diff(ev) == 0]])[:5].tolist()
             raise RuntimeError(f"{obj}: duplicate event_id across reco sources (first {dup})")
-        pq.write_table(table, tmp, row_group_size=ROW_GROUP_EVENTS)
+        write_run_table(table, tmp)
         written[obj] = (_finalise(out_dir, tmp, obj, table.num_rows), table.num_rows)
     return written
 

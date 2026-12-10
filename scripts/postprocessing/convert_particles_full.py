@@ -57,7 +57,7 @@ import pyarrow.parquet as pq
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from utils.jagged import ROW_GROUP_EVENTS, keep_freed_memory, lists, nested_lists, offsets_of, open_tree, ranges  # noqa: E402
+from utils.jagged import keep_freed_memory, lists, nested_lists, offsets_of, open_tree, ranges, write_run_table  # noqa: E402
 from utils.particle_id_map import RunParticleMap  # noqa: E402
 
 logger = logging.getLogger("particles_full")
@@ -346,7 +346,7 @@ def write_table(table: pa.Table, run_dir: Path, obj: str, n_events: int) -> Path
     out_dir = run_dir / obj
     out_dir.mkdir(parents=True, exist_ok=True)
     tmp = out_dir / f".{obj}.partial.parquet"
-    pq.write_table(table, tmp, row_group_size=ROW_GROUP_EVENTS)
+    write_run_table(table, tmp)
     final = out_dir / f"{obj}_000000-{n_events:06d}.parquet"
     os.replace(tmp, final)
     return final
