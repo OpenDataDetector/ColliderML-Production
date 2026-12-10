@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.15)
+project(ColliderMLEventIO LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_INSTALL_LIBDIR lib)
+find_package(ROOT REQUIRED COMPONENTS Core RIO Tree)
+find_package(podio REQUIRED)
+find_package(EDM4HEP REQUIRED)
+find_package(Gaudi REQUIRED)
+find_package(k4FWCore REQUIRED)
+gaudi_add_module(ColliderMLEventIOPlugins SOURCES src/TracksFromFile.cpp
+                 LINK Gaudi::GaudiKernel k4FWCore::k4FWCore EDM4HEP::edm4hep podio::podioRootIO)

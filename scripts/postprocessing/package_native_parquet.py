@@ -69,6 +69,7 @@ from utils import truth_completion as tcomp  # noqa: E402
 from utils import promotion_journal as pj  # noqa: E402
 from utils import tracker_tables as tt  # noqa: E402
 from utils import hit_angles as ha  # noqa: E402
+from utils.jagged import keep_freed_memory  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -193,11 +194,11 @@ def _attach_covariance(table: pa.Table, run_dir: Path, obj: str, strict: bool = 
     if not path.exists():
         logger.warning("%s: %s missing, packaging %s without covariance", run_dir.name, src, obj)
         return table
-    import uproot  # available in the stage container via setup_container_env.sh
+    from utils.jagged import open_tree
 
     branches = (["event_nr", "track_nr"] + [b for _, b in COV_COLUMNS]
                 + [b for _, b, _ in QUALITY_COLUMNS])
-    tree = uproot.open(path)["tracksummary"]
+    tree = open_tree(path, "tracksummary")
     have = set(tree.keys())
     missing = [b for b in branches if b not in have]
     if missing:
@@ -380,10 +381,10 @@ _VERTEX_I32 = [
 
 
 def vertices_from_root(path: Path) -> pa.Table:
-    import uproot  # available in the stage container via setup_container_env.sh
+    from utils.jagged import open_tree
 
     branches = ["event_nr", "nRecoVtx", "recoVertexClassification"] + [b for _, b in _VERTEX_F32 + _VERTEX_I32]
-    tree = uproot.open(path)["vertexing"]
+    tree = open_tree(path, "vertexing")
     missing = [b for b in branches if b not in set(tree.keys())]
     if missing:
         raise RuntimeError(f"{path}: vertexing tree lacks {missing}")
@@ -449,7 +450,7 @@ def attach_vertex_links(table: pa.Table, run_dir: Path, abs_run: int, run_size: 
         g = e + abs_run * run_size
         if g not in released or e not in si:
             raise RuntimeError(f"{run_dir}: event {e} (global {g}) missing in released truth/particles or simhits")
-        s_ = {c: sim_remapped.column(c)[si[e]].as_py() for c in ("particle_id", "volume_id", "layer_id")}
+        s_ = {c: _row(sim_remapped.column(c)[si[e]]) for c in ("particle_id", "volume_id", "layer_id")}
         truth = vl.interactions(released[g], s_)
         tz = {t["id"]: t["z"] for t in truth}
         reco = [{"x": x[k], "y": y[k], "z": z[k], "sum_pt2": spt[k]} for k in range(len(z))]
@@ -490,11 +491,19 @@ def released_particles(truth_dir: Path, start_event: int, end_event: int) -> tup
 
 def released_from_table(table: pa.Table) -> dict:
     """released_particles() from an in-memory truth table (global event ids)."""
-    out = {}
     ev = table.column("event_id").to_numpy().astype(np.int64)
-    for i, e in enumerate(ev):
-        out[int(e)] = {c: table.column(c)[i].as_py() for c in RELEASED_COLS[1:]}
+    out = {int(e): {} for e in ev}
+    for c in RELEASED_COLS[1:]:
+        for e, row in zip(ev, table.column(c)):
+            out[int(e)][c] = _row(row)
     return out
+
+
+def _row(row: pa.ListScalar) -> np.ndarray:
+    """One list entry as an array, without a Python object per value."""
+    if row.values is None or row.values.null_count:
+        raise RuntimeError("missing values in a released truth/particles row")
+    return row.values.to_numpy(zero_copy_only=False)
 
 
 def _base_shards(base_dir: Path, lo: int, hi: int) -> list[Path]:
@@ -566,13 +575,28 @@ def resolve_vertex_links(setting, run_dirs: list[Path]) -> bool:
     return bool(setting)
 
 
-def _read_run_table(run_dir: Path, obj: str) -> pa.Table | None:
-    """Read a run's single native parquet file for one object."""
+def _read_events(path: Path, window: tuple[int, int] | None) -> pa.Table:
+    """A run table; with a window, the rows of its events [start, stop), reading only the row groups that hold them."""
+    if window is None:
+        return pq.read_table(path)
+    f = pq.ParquetFile(path)
+    leaf = next(i for i in range(f.metadata.num_columns) if f.metadata.schema.column(i).path == "event_id")
+    groups = []
+    for g in range(f.metadata.num_row_groups):
+        st = f.metadata.row_group(g).column(leaf).statistics
+        if st is None or not st.has_min_max or (st.max >= window[0] and st.min < window[1]):
+            groups.append(g)
+    return _events(f.read_row_groups(groups), *window)
+
+
+def _read_run_table(run_dir: Path, obj: str, window: tuple[int, int] | None = None) -> pa.Table | None:
+    """Read a run's single native parquet file for one object, or only the events [start, stop) of it."""
     if obj == "vertices":
         src = run_dir / VERTEX_SOURCE
         if not src.exists():
             return None
-        return vertices_from_root(src)
+        table = vertices_from_root(src)
+        return table if window is None else _events(table, *window)
     files = sorted((run_dir / obj).glob("*.parquet"))
     if not files:
         return None
@@ -581,17 +605,24 @@ def _read_run_table(run_dir: Path, obj: str) -> pa.Table | None:
         # run size. More than one means a different sharding was used; still
         # correct to concatenate, but worth flagging.
         logger.warning("%s/%s: %d shards (expected 1), concatenating", run_dir.name, obj, len(files))
-    return pa.concat_tables([pq.read_table(f) for f in files])
+    return pa.concat_tables([_read_events(f, window) for f in files])
+
+
+def _events(table: pa.Table, start: int, stop: int) -> pa.Table:
+    """The rows of run-local events [start, stop), in their order."""
+    ev = table.column("event_id")
+    if len(ev) and not ev.null_count and pc.min(ev).as_py() >= start and pc.max(ev).as_py() < stop:
+        return table
+    return table.filter(pc.and_(pc.greater_equal(ev, start), pc.less(ev, stop)))
 
 
 def _slice_and_offset(table: pa.Table, local_start: int, local_stop: int, offset: int) -> pa.Table:
     """Keep local events [start, stop) and shift event_id into global numbering."""
-    ev = table.column("event_id")
-    mask = pc.and_(pc.greater_equal(ev, local_start), pc.less(ev, local_stop))
-    table = table.filter(mask)
+    table = _events(table, local_start, local_stop)
     if table.num_rows == 0:
         return table
-    shifted = pc.add(table.column("event_id"), pa.scalar(offset, type=ev.type))
+    ev = table.column("event_id")
+    shifted = pc.add(ev, pa.scalar(offset, type=ev.type))
     return table.set_column(table.schema.get_field_index("event_id"), "event_id", shifted)
 
 
@@ -712,13 +743,19 @@ def package_chunk(
                 rec["sha256"] = _sha256(real)
             inputs[str(f)] = rec
 
+    windows = {run_dirs[r]: local_events_for_run(start_run=start_run, start_local=start_local, end_run=end_run,
+                                                 end_local=end_local, abs_run=r, run_size=run_size)
+               for r in range(start_run, end_run + 1)}
+
     def particle_map(run_dir: Path) -> RunParticleMap:
         if run_dir not in particle_maps:
             # Objects are the outer loop, so keep every run of this chunk: rebuilding per
             # object re-read ~13M PU200 MCParticles 7x per run. A map is ~8 bytes/particle.
             if len(particle_maps) >= 8:
                 particle_maps.clear()
-            native = _read_run_table(run_dir, "particles")
+            # only this chunk's events of the run are remapped (the completion of the truth table needs the whole run)
+            native = _read_run_table(run_dir, "particles",
+                                     None if "particles_completed" in objects else windows[run_dir])
             if native is None:
                 raise RuntimeError(f"{run_dir}: no native particles table; cannot remap particle ids")
             particle_maps[run_dir] = RunParticleMap(native, run_dir / sim_input_name)
@@ -768,9 +805,12 @@ def package_chunk(
                     events_seen += len(np.unique(table.column("event_id").to_numpy()))
                     continue
                 note_inputs(run_dir, obj)
-                table = _read_run_table(run_dir, obj)
+                # Every step below works event by event: only this chunk's events of the run are read.
+                table = _read_run_table(run_dir, obj, (local_start, local_stop))
                 if table is None:
                     logger.warning("run %d: no %s parquet, skipping", abs_run, obj)
+                    continue
+                if table.num_rows == 0:
                     continue
                 if obj == "vertices" and VERTEX_LINKS:
                     if not remap_particle_ids:
@@ -781,12 +821,10 @@ def package_chunk(
                         released, used = released_particles(vertex_truth_dir, start_event, end_event)
                         for f in used:
                             _note_file(f)
-                    sim = particle_map(run_dir).remap_table(_read_run_table(run_dir, "tracker_simhits"), "tracker_simhits")
+                    sim = particle_map(run_dir).remap_table(
+                        _read_run_table(run_dir, "tracker_simhits", (local_start, local_stop)), "tracker_simhits")
                     for f in sorted((run_dir / "tracker_simhits").glob("*.parquet")) + sorted((run_dir / "particles").glob("*.parquet")) + [run_dir / sim_input_name]:
                         _note_file(f)
-                    # only this chunk's events of the run: the window is applied first
-                    table = table.filter(pc.and_(pc.greater_equal(table.column("event_id"), local_start),
-                                                 pc.less(table.column("event_id"), local_stop)))
                     table = attach_vertex_links(table, run_dir, abs_run, run_size, released, sim,
                                                 window=(local_start, local_stop))
                 if track_covariance:
@@ -930,6 +968,7 @@ def discover_run_dirs(runs_dir: Path, max_run: int | None) -> list[Path]:
 
 
 def main() -> None:
+    keep_freed_memory()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--config", required=True, help="Path to YAML configuration file")
     parser.add_argument("--chunk-index", type=int, default=None,

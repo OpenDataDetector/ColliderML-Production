@@ -52,6 +52,19 @@ u = acts.UnitConstants
 LOG_LEVEL = acts.logging.FATAL
 
 
+EVENT_TRACKS_NAME = "acts_tracks.root"   # written with output_event_tracks, read by pandora_reco
+
+
+def import_event_io(config, name):
+    """The compiled modules of image/event_io: from the image, or from the directory event_io_dir names."""
+    import importlib
+    import sys
+    d = getattr(config, "event_io_dir", None)
+    if d and str(Path(d) / "acts") not in sys.path:
+        sys.path.insert(0, str(Path(d) / "acts"))
+    return importlib.import_module(name)
+
+
 def _sha256(path):
     import hashlib
     h = hashlib.sha256()
@@ -860,7 +873,8 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
     # drops (<coll>__CellIDEncoding) are restored post-run in main() (else the reco
     # stage's DDCaloDigi fails with "bad optional access"). Bz must match the ODD
     # nominal field (3 T) AND Pandora's field, or reconstructed momentum is scaled.
-    if getattr(config, "output_sim_with_tracks", False) and getattr(config, "reco", True):
+    want_tracks = getattr(config, "output_sim_with_tracks", False) or getattr(config, "output_event_tracks", False)
+    if want_tracks and getattr(config, "reco", True):
         track_converter = EDM4hepTrackOutputConverter(
             level=LOG_LEVEL,
             inputTracks="tracks",
@@ -869,15 +883,26 @@ def setup_acts_reconstruction(input_path, output_dir, config, rnd, logger=None):
         )
         readback["track_converter_Bz_T"] = float(track_converter.config.Bz / u.T)
         s.addAlgorithm(track_converter)
-        s.addWriter(
-            PodioWriter(
-                level=LOG_LEVEL,
-                outputPath=str(output_dir / "sim_with_tracks.root"),
-                category="events",
-                inputFrame="events",
-                collections=track_converter.collections,
+        if getattr(config, "output_event_tracks", False):
+            # Only the tracks and the event number: pandora_reco then reads the Geant4 event from
+            # the Geant4 file (image/event_io), and no stage writes that event a second time.
+            event_tracks = import_event_io(config, "colliderml_event_tracks")
+            etcfg = event_tracks.EventTracksWriter.Config()
+            etcfg.inputFrame = "events"
+            etcfg.inputTracks = "ActsTracks"
+            etcfg.outputPath = str(output_dir / EVENT_TRACKS_NAME)
+            s.addWriter(event_tracks.EventTracksWriter(etcfg, LOG_LEVEL))
+            readback["event_tracks_module_sha256"] = _sha256(event_tracks.__file__)
+        else:
+            s.addWriter(
+                PodioWriter(
+                    level=LOG_LEVEL,
+                    outputPath=str(output_dir / "sim_with_tracks.root"),
+                    category="events",
+                    inputFrame="events",
+                    collections=track_converter.collections,
+                )
             )
-        )
 
     # Add ROOT writers for particles/simhits if requested
     if output_particles_root or output_simhits_root:
@@ -1042,7 +1067,8 @@ def main():
 
         # Restore metadata frames the PodioWriter dropped from sim_with_tracks.root, so the
         # downstream Pandora reco stage (DDCaloDigi) can find <coll>__CellIDEncoding.
-        if getattr(config, "output_sim_with_tracks", False) and getattr(config, "reco", True):
+        if (getattr(config, "output_sim_with_tracks", False) and getattr(config, "reco", True)
+                and not getattr(config, "output_event_tracks", False)):
             _restore_metadata_frames(output_dir / "sim_with_tracks.root", input_path, logger)
         
         # Write timing report
