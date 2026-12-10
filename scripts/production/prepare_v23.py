@@ -93,14 +93,13 @@ def pilot(out: Path, campaign: str, ref: str):
 
 
 def authorization(out: Path, by: str, decisions: list):
-    if out.exists():
-        sys.exit(f"{out} exists")
     head = subprocess.run(["git", "-C", str(vc.REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
-    out.write_text(json.dumps({
-        "approved_sha": head, "authorized_by": by, "date": str(datetime.date.today()), "purpose": "production",
-        "launch_spec": {"path": str(SPEC.relative_to(vc.REPO)), "sha256": vc.sha256_file(SPEC)},
-        "verifier_digests": vc._verifier_digests(str(vc.repo_path("scripts/production/verify"))),
-        "decision_records": {os.path.realpath(d): vc.sha256_file(d) for d in decisions}}, indent=1) + "\n")
+    with open(out, "x") as f:
+        f.write(json.dumps({
+            "approved_sha": head, "authorized_by": by, "date": str(datetime.date.today()), "purpose": "production",
+            "launch_spec": {"path": str(SPEC.relative_to(vc.REPO)), "sha256": vc.sha256_file(SPEC)},
+            "verifier_digests": vc._verifier_digests(str(vc.repo_path("scripts/production/verify"))),
+            "decision_records": {os.path.realpath(d): vc.sha256_file(d) for d in decisions}}, indent=1) + "\n")
     out.chmod(0o440)
     print(f"{out}\nsha256 {vc.sha256_file(out)}")
 

@@ -7,8 +7,11 @@ Run it on a login node, detached. It requests the allocations itself (and the ne
 free node the next wave of units, and goes through the gates in order: tracking sample, P5, reference block, first
 block, all other runs, final checks. Every wave repeats the controller's checks on its node before it writes
 (v23_control.py unit-check / verify-chunk / extension-block), so this script decides only what runs where.
-A unit that fails twice, a failed P5 or a failed block stops it: running waves finish, the reason is printed, exit 1.
-To stop it by hand: touch STOP next to the launch record. Start it again with the same command to continue."""
+A unit that fails twice is set aside and the rest goes on; three such units, a failed P5 or a failed block stop it:
+running waves finish, the reason is printed, exit 1. A node whose whole wave failed gets no more work. Units of a lost
+node or allocation do not count as failed; they wait until Slurm has ended that job, then their locks are cleared.
+To stop it by hand: touch STOP next to the launch record. Start it again with the same command to continue; after a
+failed P5 or block, only with --retry-gates (the decision to check it again)."""
 import argparse
 import datetime
 import fcntl
@@ -25,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import v23_control as vc  # noqa: E402
 
 P5, BLOCK, FINAL = "p5", "block", "final"
+WAVE_LIMIT_MIN = 150        # a wave that hangs is ended by Slurm; the longest one takes under an hour
 ORDER = [P5, BLOCK, vc.VERIFY, "package_parquet", "reco_tables", "pandora_reco", "digitization"]   # downstream first
 # units per node and wave, and the minutes an allocation must still have when the wave starts
 WAVES = {"hard_scatter": {"digitization": (16, 45), "pandora_reco": (8, 30), "reco_tables": (16, 30),
@@ -50,6 +54,7 @@ class Campaign:
         self.units[P5] = [0]
         self.vdir = Path(self.cr.get("verification_dir") or Path(self.cr["version_dir"]) / "verification")
         self.done, self.flying = {s: set() for s in self.units}, {s: set() for s in self.units}
+        self.aside = {}         # (stage, unit) -> why it needs a decision
 
     def finished(self, stage: str, u: int, jobs=None) -> bool:
         if stage == P5:
@@ -59,16 +64,27 @@ class Campaign:
         if stage == vc.VERIFY:
             return vc.verification_current(self.rec, self.cr, u, jobs)[0] is True
         st = vc.unit_state(self.rec, self.cr, stage, u, jobs)
-        if st["state"] in ("mismatch", "replacement_incomplete", "lock_undecided"):
-            raise SystemExit(f"{stage} {u}: {st['state']} {st.get('why', '')}: needs a decision (runbook, Recovery)")
+        if st["state"] in ("mismatch", "replacement_incomplete") or (st["state"] != "accepted" and st["n_failed"] >= 2):
+            self.aside[stage, u] = f"{st['state']} {st.get('why', '')}"
         return st["state"] == "accepted"
+
+    def locked(self, stage: str, u: int, jobs) -> bool:
+        return stage in vc.STAGES and vc.unit_state(self.rec, self.cr, stage, u, jobs)["state"] in (
+            "running", "stale_lock", "lock_undecided")
 
     def scan(self):
         jobs = vc.live_jobs()
+        if jobs is None:
+            raise SystemExit("Slurm does not answer: start again later")
         with ThreadPoolExecutor(16) as ex:
-            for s in vc.STAGES + [P5, vc.VERIFY, BLOCK]:
+            for s in vc.STAGES + [P5, vc.VERIFY, BLOCK, BLOCK]:     # twice: the other blocks need the reference block
                 us = [u for u in self.units[s] if self.inputs_done(s, u)]
                 self.done[s] = {u for u, ok in zip(us, ex.map(lambda u: self.finished(s, u, jobs), us)) if ok}
+
+    def failed_gates(self) -> list:
+        """Reports of P5 and of blocks that exist and do not pass: run again only on the operator's decision."""
+        out = [f"block {u}" for u in self.units[BLOCK] if u not in self.done[BLOCK] and vc.ext_paths(self.cr, u)[0].exists()]
+        return out + (["P5"] if not self.done[P5] and (self.vdir / "tracking_bound.json").exists() else [])
 
     def runs_open(self) -> set:
         if not self.done[P5]:
@@ -92,7 +108,7 @@ class Campaign:
     def ready(self, stage: str) -> list:
         opened = self.runs_open() if stage == "digitization" else None
         return [u for u in self.units[stage] if u not in self.done[stage] and u not in self.flying[stage]
-                and (opened is None or u in opened) and self.inputs_done(stage, u)]
+                and (stage, u) not in self.aside and (opened is None or u in opened) and self.inputs_done(stage, u)]
 
     def complete(self) -> bool:
         return all(set(self.units[s]) <= self.done[s] for s in self.units)
@@ -137,12 +153,48 @@ class Allocations:
 
     def __init__(self, rec, cname, a, logs):
         self.rec, self.a, self.logs = rec, a, logs
-        self.name, self.request, self.retry_at = f"v23-{cname}-{rec['digest'][:8]}", None, 0.0
+        self.name, self.request, self.retry_at, self.refused = f"v23-{cname}-{rec['digest'][:8]}", None, 0.0, 0
+        self.over = ""          # the budget has no room for another allocation
+
+    def ledger(self, kind: str, resv: str, **k):
+        vc._ledger_append(self.rec, {"kind": kind, "reservation": resv, "utc": datetime.datetime.utcnow().isoformat() + "Z", **k})
+
+    def reserve(self, hours: float) -> str | None:
+        """Budget check and reservation under the ledger's lock, shared by the drivers of both campaigns."""
+        with open(Path(self.rec["budget"]["ledger"]).with_suffix(".lock"), "a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            ok, rep = vc.budget(self.rec, self.a.nodes * hours, verbose=False)
+            if not ok:
+                self.over = f"budget: {rep['total']} node-hours with another allocation > cap {rep['cap']}"
+                return None
+            resv = f"{self.name}.{datetime.datetime.utcnow():%Y%m%dT%H%M%S%f}"
+            self.ledger("reservation", resv, nodes=self.a.nodes, time_limit_h=hours)
+        return resv
+
+    def settle(self):
+        """Reservations of an earlier driver without a job id: bound to the jobs Slurm knows under this name, or released."""
+        mine = [e for e in vc._ledger_entries(self.rec) if e["reservation"].startswith(self.name + ".")]
+        closed = {e["reservation"] for e in mine if e["kind"] != "reservation"}
+        known = {e.get("job_id") for e in mine}
+        left = [e for e in mine if e["reservation"] not in closed]
+        if not left:
+            return
+        r = subprocess.run(["sacct", "-X", "-n", "-P", "--name", self.name, "-S", min(e["utc"] for e in left)[:10], "-o", "JobID"],
+                           capture_output=True, text=True, timeout=300, check=True)
+        new = [j for j in r.stdout.split() if j not in known]
+        for e in left:
+            self.ledger("submitted", e["reservation"], job_id=new.pop(0)) if new else self.ledger("released", e["reservation"])
 
     def jobs(self) -> dict | None:
         """{job id: (state, minutes left, [nodes])}; None when Slurm does not answer."""
+        try:
+            return self._jobs()
+        except (OSError, subprocess.TimeoutExpired, ValueError):
+            return None
+
+    def _jobs(self) -> dict | None:
         r = subprocess.run(["squeue", "-h", "-u", os.environ["USER"], "-n", self.name, "-o", "%i|%T|%L|%N"],
-                           capture_output=True, text=True)
+                           capture_output=True, text=True, timeout=120)
         if r.returncode:
             return None
         out = {}
@@ -151,76 +203,127 @@ class Allocations:
             d, hms = left.split("-") if "-" in left else ("0", left)
             p = [int(x) for x in hms.split(":")] if re.fullmatch(r"[\d:]+", hms) else [0]
             p = [0] * (3 - len(p)) + p
-            hosts = subprocess.run(["scontrol", "show", "hostnames", nodes], capture_output=True, text=True).stdout.split() \
+            hosts = subprocess.run(["scontrol", "show", "hostnames", nodes], capture_output=True, text=True, timeout=120).stdout.split() \
                 if state == "RUNNING" else []
             out[jid] = (state, int(d) * 1440 + p[0] * 60 + p[1], hosts)
         return out
 
-    def busy(self, jobs: dict) -> list:
-        ids = ",".join(j for j, v in jobs.items() if v[0] == "RUNNING")
-        r = subprocess.run(["squeue", "-h", "-s", "-j", ids, "-o", "%i"], capture_output=True, text=True) if ids else None
-        return [x for x in r.stdout.split() if x.split(".")[-1].isdigit()] if r else []
+    def busy(self) -> bool:
+        """Steps of an earlier driver still run, or Slurm did not say: no node may be given work yet."""
+        jobs = self.jobs()
+        ids = ",".join(j for j, v in (jobs or {}).items() if v[0] == "RUNNING")
+        if jobs is None or not ids:
+            return jobs is None
+        try:
+            r = subprocess.run(["squeue", "-h", "-s", "-j", ids, "-o", "%i"], capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired):
+            return True
+        return r.returncode != 0 or any(x.split(".")[-1].isdigit() for x in r.stdout.split())
 
     def want(self, jobs: dict):
         """One more allocation if fewer than --allocations exist (called when units wait for a node)."""
-        if self.request is not None and self.request[0].poll() is not None:
-            p, log, hours = self.request
+        if self.request is not None:
+            p, log, resv = self.request
+            if p.poll() is None:
+                return
             self.request = None
             m = re.search(r"Granted job allocation (\d+)", log.read_text())
             if m:
-                resv = f"allocation.{m[1]}"
-                now = datetime.datetime.utcnow().isoformat() + "Z"
-                vc._ledger_append(self.rec, {"kind": "reservation", "reservation": resv, "nodes": self.a.nodes,
-                                             "time_limit_h": hours, "utc": now})
-                vc._ledger_append(self.rec, {"kind": "submitted", "reservation": resv, "job_id": m[1], "utc": now})
+                self.refused = 0
+                self.ledger("submitted", resv, job_id=m[1])
                 say(f"allocation {m[1]}: {self.a.nodes} nodes, {self.a.time}")
             else:
+                self.refused += 1
+                self.ledger("released", resv)
                 say("no allocation, asking again in 5 minutes:", log.read_text().strip()[-200:])
                 self.retry_at = time.time() + 300
             return
-        if self.request is not None or len(jobs) >= self.a.allocations or time.time() < self.retry_at:
+        if self.over or len(jobs) >= self.a.allocations or time.time() < self.retry_at:
             return
-        hours = vc.parse_time_limit(self.a.time)
-        ok, rep = vc.budget(self.rec, self.a.nodes * hours, verbose=False)
-        if not ok:
-            raise SystemExit(f"budget: {rep['total']} node-hours with this allocation > cap {rep['cap']}")
+        try:
+            resv = self.reserve(vc.parse_time_limit(self.a.time))
+        except (OSError, subprocess.TimeoutExpired) as e:       # sacct or the file system did not answer
+            say("no budget check, asking again in 5 minutes:", e)
+            self.retry_at = time.time() + 300
+            return
+        if resv is None:
+            say(self.over, "- the running allocations are used to their end")
+            return
         log = self.logs / f"salloc_{datetime.datetime.now():%m%dT%H%M%S}.log"
         cmd = ["salloc", "--no-shell", "-A", self.a.account, "-C", "cpu", "-q", self.a.qos, "-N", str(self.a.nodes),
                "-t", self.a.time, "-J", self.name]
         self.request = (subprocess.Popen(cmd, stdout=open(log, "w"), stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                         start_new_session=True), log, hours)
+                                         start_new_session=True), log, resv)
 
 
 def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
     env = {**os.environ, "COLLIDERML_APPROVED_SHA": c.rec["approved_sha"], "COLLIDERML_CAMPAIGN": c.cname,
            "COLLIDERML_LAUNCH_RECORD": str(c.record), vc.DIGEST_ENV: c.rec["digest"],
            vc.AUTH_SHA_ENV: c.rec.get("authorization_sha256") or ""}
-    stop_file, waves, fails, stop, final, told = c.record.parent / "STOP", [], {}, None, None, 0.0
-    while True:
+    env.pop("COLLIDERML_REPLACE_ACCEPTED", None)        # a decision on one unit, never for the waves of a campaign
+    control = [sys.executable, str(vc.REPO / "scripts/production/v23_control.py"), "reconcile", str(c.record),
+               "--campaign", c.cname, "--apply"]
+    stop_file, waves, fails, bad, stop, final, told = c.record.parent / "STOP", [], {}, set(), None, None, 0.0
+    lost, errors = {}, 0        # (stage, unit) -> job whose end decides on the unit's lock
+
+    def reconcile(log, on=()):
+        try:
+            subprocess.run([*on, *control], env=env, stdout=open(log, "a"), stderr=subprocess.STDOUT, timeout=900)
+        except subprocess.TimeoutExpired:
+            say("reconcile did not end in 15 minutes")          # the locks say what it did
+
+    def end_wave(w, jobs):
+        """Read what a finished wave left; changes nothing in the driver until everything was read."""
+        stage, us, rc = w["stage"], w["units"], w["p"].returncode
+        if stage == FINAL:
+            return set(), rc, set()
+        gone = w["job"] not in jobs
+        if rc and not gone and stage in vc.STAGES:      # locks of killed units: decided on their node, while the job lives
+            reconcile(w["log"], ["srun", f"--jobid={w['job']}", "-N1", "-n1", "-w", w["node"], "--overlap", "-t", "15"])
+        live = vc.live_jobs()
+        if live is None:
+            raise OSError("Slurm does not answer")
+        ok = {u for u in us if c.finished(stage, u, live)}
+        return ok, rc, {u for u in set(us) - ok if gone or c.locked(stage, u, live)}
+
+    def step() -> int | None:
+        nonlocal stop, final, told
         jobs = al.jobs()
-        if jobs is None:
-            time.sleep(60)
-            continue
-        for w in [w for w in waves if w["p"].poll() is not None]:
+        slurm, jobs = jobs is not None, jobs or {}          # no answer: nothing is read and nothing starts
+        for w in [w for w in waves if slurm and w["p"].poll() is not None]:
+            stage, us = w["stage"], w["units"]
+            ok, rc, held = end_wave(w, jobs)
             waves.remove(w)
-            stage, us, rc = w["stage"], w["units"], w["p"].returncode
             c.flying.get(stage, set()).difference_update(us)
             if stage == FINAL:
                 final = rc
                 stop = None if rc == 0 else f"a final check failed, see {w['log']}"
                 continue
-            if rc and stage in vc.STAGES:       # locks of killed units: decided on their node while the job lives
-                rcmd = [sys.executable, str(vc.REPO / "scripts/production/v23_control.py"), "reconcile", str(c.record),
-                        "--campaign", c.cname, "--apply"]
-                on = ["srun", f"--jobid={w['job']}", "-N1", "-n1", "-w", w["node"], "--overlap"] if w["job"] in jobs else []
-                subprocess.run(on + rcmd, env=env, stdout=open(w["log"], "a"), stderr=subprocess.STDOUT)
-            ok = {u for u in us if c.finished(stage, u, vc.live_jobs())}
             c.done[stage] |= ok
             say(f"{stage} {us[0]}..{us[-1]} on {w['node']}: {len(ok)} of {len(us)} done in {(time.time() - w['t0']) / 60:.0f} min")
+            if not ok or held:
+                bad.add((w["job"], w["node"]))
             for u in set(us) - ok:
+                if u in held:
+                    lost[stage, u] = w["job"]
+                    c.flying[stage].add(u)
+                    continue
                 fails[stage, u] = fails.get((stage, u), 0) + 1
-                if fails[stage, u] >= 2 or stage in (P5, BLOCK):
+                if stage in (P5, BLOCK):
                     stop = f"{stage} {u} failed, see {w['log']}"
+                elif fails[stage, u] >= 2:
+                    c.aside.setdefault((stage, u), f"failed twice, see {w['log']}")
+        back = {k for k, j in lost.items() if slurm and j not in jobs}
+        if back:
+            reconcile(logs / "reconcile.log")
+            live = vc.live_jobs()
+            back = {k for k in back if live is not None and not c.locked(*k, live)}
+            say(f"{len(back)} unit(s) of a lost node are open again")
+            for stage, u in back:
+                del lost[stage, u]
+                c.flying[stage].discard(u)
+        if len(c.aside) >= 3:
+            stop = stop or f"three units need a decision: {c.aside}"
         if stop_file.exists():
             stop = f"{stop_file} exists"
         if stop and not waves:
@@ -230,13 +333,13 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
             say("all units accepted and the final checks pass; next: runbook, Release")
             return 0
         used = {w["node"] for w in waves}
-        free = [(left, j, n) for j, (state, left, nodes) in jobs.items() for n in nodes if n not in used]
+        free = [(left, j, n) for j, (state, left, nodes) in jobs.items() for n in nodes if n not in used and (j, n) not in bad]
         waiting = False
-        while not stop:
+        while slurm and not stop:
             nxt = (FINAL, [0]) if c.complete() and not waves else c.next_wave()
             if nxt is None:
-                if not waves:
-                    stop = "nothing can run and the campaign is not complete (v23_control.py status lists the units)"
+                if not waves and not lost:
+                    stop = f"nothing more can run; units that need a decision: {c.aside or 'none'}"
                 break
             stage, us = nxt
             fit = sorted(x for x in free if x[0] >= WAVES[c.cname][stage][1])
@@ -246,19 +349,38 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
             free.remove(fit[0])
             _, j, node = fit[0]
             log = logs / f"{stage}_{us[0]}-{us[-1]}_{datetime.datetime.now():%m%dT%H%M%S}.log"
-            p = subprocess.Popen(["srun", f"--jobid={j}", "-N1", "-n1", "-c256", "-w", node, "--overlap", *c.command(stage, us)],
+            p = subprocess.Popen(["srun", f"--jobid={j}", "-N1", "-n1", "-c256", "-w", node, "--overlap",
+                                  "-t", str(WAVE_LIMIT_MIN), *c.command(stage, us)],
                                  env=env, cwd=vc.REPO, stdin=subprocess.DEVNULL, stdout=open(log, "w"),
                                  stderr=subprocess.STDOUT, start_new_session=True)
             waves.append({"p": p, "stage": stage, "units": us, "node": node, "job": j, "log": log, "t0": time.time()})
             c.flying.setdefault(stage, set()).update(us)
             if stage == FINAL:
                 break
-        if waiting or al.request is not None:
+        if slurm and not stop and (waiting or al.request is not None):
             al.want(jobs)
+            if not jobs and (al.over or al.refused >= 24):
+                stop = al.over or "no allocation was granted for two hours"
+            if not waves and len(jobs) >= al.a.allocations and {(j, n) for j, v in jobs.items() for n in v[2]} <= bad and \
+                    all(v[0] == "RUNNING" for v in jobs.values()):
+                stop = "every node failed a wave"
         if time.time() - told > 600:
             told = time.time()
             say("  ".join(f"{s} {len(c.done[s])}/{len(c.units[s])}" for s in reversed(ORDER) if c.units[s]),
-                f" waves {len(waves)}, nodes free {len(free)}")
+                f" waves {len(waves)}, nodes free {len(free)}", *([f" set aside: {c.aside}"] if c.aside else []))
+        return None
+
+    while True:
+        try:
+            rc, errors = step(), 0
+            if rc is not None:
+                return rc
+        except (OSError, ValueError, subprocess.SubprocessError) as e:      # Slurm or the file system, usually for a moment
+            errors += 1
+            say(f"error {errors} of 20 in a row, trying again in a minute: {e!r}")
+            if errors >= 20:
+                raise
+            time.sleep(60)
         time.sleep(poll_s)
 
 
@@ -272,11 +394,14 @@ def main(argv=None) -> int:
     ap.add_argument("--time", default="04:00:00")
     ap.add_argument("--qos", default="interactive")
     ap.add_argument("--account", default="m4958")
+    ap.add_argument("--retry-gates", action="store_true", help="check a failed P5 or block again")
     a = ap.parse_args(argv)
     a.record = a.record.resolve()
     os.environ[vc.DIGEST_ENV] = a.launch_digest
     rec = vc.load_record(a.record, a.launch_digest)
+    v = Path(vc.camp(rec, a.campaign)["version_dir"])
     probs = vc.record_pin_problems(rec, a.record, a.launch_digest) + vc.check(rec, images=False)
+    probs += [f"{v / m} exists: the version is frozen or finalized" for m in (vc.rp.FREEZE, vc.rp.MARKER) if (v / m).exists()]
     if probs:
         print("\n".join(probs))
         return 1
@@ -289,18 +414,23 @@ def main(argv=None) -> int:
         print(f"another driver runs this campaign, or this is not a login node ({e})")
         return 1
     c, al = Campaign(rec, a.record, a.campaign), Allocations(rec, a.campaign, a, logs)
-    while al.busy(al.jobs() or {}):
-        say("waiting for the steps of an earlier driver to end")
+    while al.busy():
+        say("waiting for the steps of an earlier driver to end, or for Slurm to answer")
         time.sleep(30)
+    al.settle()
     vc.reconcile(rec, a.campaign, True, False)
     c.scan()
+    gates = c.failed_gates()
+    if gates and not a.retry_gates:
+        print(f"failed: {', '.join(gates)}. This needs a decision (runbook, Recovery); --retry-gates checks again")
+        return 1
     say(f"start: {a.campaign}, record {rec['digest'][:12]}, {sum(map(len, c.done.values()))} of "
         f"{sum(map(len, c.units.values()))} units done")
-    try:
-        return run(c, al, logs)
-    finally:
-        for j in al.jobs() or {}:
-            subprocess.run(["scancel", j])
+    rc = run(c, al, logs)
+    # only after an ordered end: after a crash the waves may still run, and the next start takes over the allocations
+    for j in al.jobs() or {}:
+        subprocess.run(["scancel", j])
+    return rc
 
 
 if __name__ == "__main__":

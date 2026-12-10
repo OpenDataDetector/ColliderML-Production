@@ -28,8 +28,10 @@ class Fake:
         monkeypatch.setattr(vc, "units_of", lambda c, s: list(range(26 if s == "package_parquet" else 20)))
         monkeypatch.setattr(vc, "live_jobs", lambda: set())
         monkeypatch.setattr(rv.Campaign, "finished", lambda c, s, u, jobs=None: (s, u) in self.ok)
+        self.locks = set()
+        monkeypatch.setattr(rv.Campaign, "locked", lambda c, s, u, jobs: (s, u) in self.locks)
         monkeypatch.setattr(rv.subprocess, "Popen", self.popen)
-        monkeypatch.setattr(rv.subprocess, "run", lambda *a, **k: None)
+        monkeypatch.setattr(rv.subprocess, "run", lambda *a, **k: argparse.Namespace(returncode=0))
         monkeypatch.setattr(rv.time, "sleep", lambda s: None)
         self.c = rv.Campaign(self.rec, tmp_path / "launch.json", CAMP)
         self.c.command = lambda stage, us: [(stage, us)]
@@ -46,7 +48,7 @@ class Fake:
         return argparse.Namespace(poll=lambda: int(bool(fail)), returncode=int(bool(fail)))
 
     def run(self, nodes=("n1", "n2"), left=200):
-        al = argparse.Namespace(jobs=lambda: {"1": ("RUNNING", left, list(nodes))}, want=lambda jobs: None, request=None)
+        al = argparse.Namespace(jobs=lambda: {"1": ("RUNNING", left, list(nodes))}, want=lambda jobs: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
         return rv.run(self.c, al, self.log, poll_s=0)
 
 
@@ -74,13 +76,14 @@ def test_gates_in_order_and_everything_runs_once(fake):
     assert s[-1][0] == "final"
 
 
-def test_a_unit_is_retried_once_and_a_second_failure_stops(fake):
+def test_a_unit_is_retried_once_then_set_aside(fake):
     fake.bad["pandora_reco", 3] = 1
     assert fake.run() == 0 and sum(3 in x[1] for x in fake.started if x[0] == "pandora_reco") == 2
     fake.ok.clear(); fake.started.clear()
     fake.c = rv.Campaign(fake.rec, fake.log / "launch.json", CAMP); fake.c.command = lambda stage, us: [(stage, us)]
-    fake.bad["pandora_reco", 3] = 2
-    assert fake.run() == 1 and ("pandora_reco", 3) not in fake.ok
+    fake.bad["pandora_reco", 3] = 5
+    assert fake.run() == 1 and sum(3 in x[1] for x in fake.started if x[0] == "pandora_reco") == 2
+    assert ("reco_tables", 2) in fake.ok and not at(fake.started, "final"), "the other units went on"
 
 
 @pytest.mark.parametrize("gate", [("p5", 0), ("block", 1)])
@@ -97,7 +100,7 @@ def test_no_wave_starts_without_the_time_for_it_or_after_stop(fake, monkeypatch)
         if len(calls) > 3:
             (fake.log / "STOP").touch()
         return {"1": ("RUNNING", 10, ["n1"])}
-    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None)
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
     assert rv.run(fake.c, al, fake.log, poll_s=0) == 1 and fake.started == []
 
 
@@ -119,3 +122,127 @@ def test_a_campaign_that_cannot_continue_says_so(fake, monkeypatch):
     monkeypatch.setattr(vc, "units_of", lambda c, s: list(range(25 if s == "package_parquet" else 20)))   # chunk 25 missing
     fake.c = rv.Campaign(fake.rec, fake.log / "launch.json", CAMP); fake.c.command = lambda stage, us: [(stage, us)]
     assert fake.run() == 1 and not at(fake.started, "final")
+
+
+def test_a_node_whose_whole_wave_failed_gets_no_more_work(fake):
+    for u in range(8):
+        fake.bad["digitization", u] = 1
+    assert fake.run() == 0
+    first = fake.started[0][2]
+    assert all(x[2] != first for x in fake.started[1:])
+
+
+def test_slurm_silence_starts_nothing_and_loses_nothing(fake):
+    n = []
+    def jobs():
+        n.append(1)
+        return None if len(n) % 2 else {"1": ("RUNNING", 200, ["n1", "n2"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 0
+    assert sorted(u for x in fake.started if x[0] == "digitization" for u in x[1]) == list(range(20))
+
+
+@pytest.fixture
+def al(tmp_path, monkeypatch):
+    rec = {"digest": "d" * 64, "budget": {"ledger": str(tmp_path / "ledger.jsonl"), "cap_node_hours": 100}}
+    monkeypatch.setattr(vc, "budget", lambda r, nh, verbose: (True, {}))
+    return rv.Allocations(rec, CAMP, argparse.Namespace(nodes=4, time="04:00:00", allocations=2, account="a", qos="q"), tmp_path)
+
+
+def kinds(al):
+    return [(e["kind"], e.get("job_id")) for e in vc._ledger_entries(al.rec)]
+
+
+@pytest.mark.parametrize("text, end", [("salloc: Granted job allocation 77", ("submitted", "77")), ("salloc: error: refused", ("released", None))])
+def test_an_allocation_is_charged_before_it_is_requested(al, monkeypatch, text, end):
+    def popen(cmd, stdout, **k):
+        assert kinds(al) == [("reservation", None)]
+        stdout.write(text); stdout.close()
+        return argparse.Namespace(poll=lambda: 0)
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    al.want({}); al.want({})
+    assert kinds(al) == [("reservation", None), end]
+    if end[0] == "released":
+        al.want({})         # waits five minutes before it asks again
+        assert len(kinds(al)) == 2
+
+
+def test_a_restart_binds_or_releases_open_reservations(al, monkeypatch):
+    al.reserve(4.0); al.reserve(4.0)
+    monkeypatch.setattr(rv.subprocess, "run", lambda *a, **k: argparse.Namespace(stdout="77\n", returncode=0))
+    al.settle(); al.settle()
+    assert kinds(al) == [("reservation", None)] * 2 + [("submitted", "77"), ("released", None)]
+
+
+def test_no_node_is_used_while_old_steps_run_or_slurm_is_silent(al, monkeypatch):
+    run = lambda *a, **k: argparse.Namespace(stdout=out, returncode=rc)
+    monkeypatch.setattr(rv.subprocess, "run", run)
+    monkeypatch.setattr(al, "jobs", lambda: {"77": ("RUNNING", 100, ["n1"])})
+    out, rc = "77.extern\n77.3\n", 0
+    assert al.busy()
+    out = "77.extern\n"
+    assert not al.busy()
+    rc = 1
+    assert al.busy()
+    monkeypatch.setattr(al, "jobs", lambda: None)
+    assert al.busy()
+
+
+def test_failed_gates_are_found_at_the_start(fake):
+    fake.c.vdir.mkdir(parents=True)
+    assert fake.c.failed_gates() == []
+    (fake.c.vdir / "tracking_bound.json").write_text("{}")
+    rep = vc.ext_paths(fake.c.cr, 1)[0]; rep.parent.mkdir(parents=True, exist_ok=True); rep.write_text("{}")
+    assert fake.c.failed_gates() == ["block 1", "P5"]
+
+
+def test_units_of_a_lost_allocation_wait_and_are_not_failures(fake, monkeypatch):
+    """Job 1 dies while its first wave runs: the units start again in job 2 once job 1 is gone, with no failure counted."""
+    real, n = fake.popen, []
+    def popen(cmd, **k):
+        if n:
+            return real(cmd, **k)
+        n.append(cmd[-1])
+        fake.started.append((*cmd[-1], "n1"))
+        return argparse.Namespace(poll=lambda: 1, returncode=1)
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    al = argparse.Namespace(jobs=lambda: {"2": ("RUNNING", 200, ["n5"])} if n else {"1": ("RUNNING", 200, ["n1"])},
+                            want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 0 and fake.c.aside == {}
+    assert [x[2] for x in fake.started if x[0] == "digitization"][:2] == ["n1", "n5"]
+
+
+def test_short_errors_do_not_end_the_campaign_and_lasting_ones_do(fake, monkeypatch):
+    real, n = fake.c.next_wave, []
+    def next_wave():
+        n.append(1)
+        if len(n) % 3 == 0:
+            raise OSError("stale file handle")
+        return real()
+    monkeypatch.setattr(fake.c, "next_wave", next_wave)
+    assert fake.run() == 0
+    monkeypatch.setattr(fake.c, "next_wave", lambda: (_ for _ in ()).throw(OSError("gone")))
+    fake.c.done["digitization"].clear()
+    with pytest.raises(OSError):
+        fake.run()
+
+
+def test_a_full_budget_stops_new_allocations_only(al, monkeypatch):
+    monkeypatch.setattr(vc, "budget", lambda r, nh, verbose: (False, {"total": 9, "cap": 8}))
+    al.want({"1": ("RUNNING", 10, ["n1"])})
+    assert al.over and al.request is None and kinds(al) == []
+
+
+def test_a_unit_still_locked_on_a_dead_node_waits_for_the_end_of_the_job(fake, monkeypatch):
+    fake.bad["digitization", 3] = 1
+    fake.locks.add(("digitization", 3))
+    n = []
+    def jobs():
+        n.append(1)
+        if len(n) < 10:
+            return {"1": ("RUNNING", 200, ["n1", "n2"])}
+        fake.locks.clear()
+        return {"2": ("RUNNING", 200, ["n5"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 0 and fake.c.aside == {}
+    assert [x for x in fake.started if x[0] == "digitization"][1] == ("digitization", [3], "n5")

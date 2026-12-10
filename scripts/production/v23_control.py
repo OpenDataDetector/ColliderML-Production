@@ -1972,7 +1972,7 @@ def unit_dispatch_problems(rec: dict, cr: dict, stage: str, u: int, jobs, cache:
         return probs
     s = unit_state(rec, cr, stage, u, jobs)
     named = os.environ.get("COLLIDERML_REPLACE_ACCEPTED") == str(u)         # the operator decided on this unit (runbook)
-    if s["state"] not in ("missing", "failed", "interrupted", *(("accepted", "replacement_incomplete") if named else ())):
+    if s["state"] not in ("missing", "failed", "interrupted", *(("accepted", "mismatch", "replacement_incomplete") if named else ())):
         probs.append(f"{stage} {u}: {s['state']} {s.get('why', '')}: not a unit to dispatch")
     if s.get("n_failed", 0) >= 2 and not named:
         probs.append(f"{stage} {u}: {s['n_failed']} failed attempts: the stage stops for a decision")
@@ -2470,9 +2470,10 @@ def budget(rec: dict, add_node_hours: float = 0.0, verbose: bool = True, entries
     entries = _ledger_entries(rec) if entries is None else entries
     jobs_of = {e["reservation"]: e["job_id"] for e in entries if e.get("kind") == "submitted"}
     acct = _sacct(sorted(set(jobs_of.values())))
+    released = {e["reservation"] for e in entries if e.get("kind") == "released"}     # asked for and not granted
     consumed = 0.0
     for e in entries:
-        if e.get("kind") != "reservation":
+        if e.get("kind") != "reservation" or e["reservation"] in released:
             continue
         a_ = acct.get(str(jobs_of.get(e["reservation"], "")).split("_")[0])
         if a_ and a_["state"].split()[0] in TERMINAL_STATES:
