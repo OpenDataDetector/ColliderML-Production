@@ -17,7 +17,7 @@ v23 = v22 rerun from the tracking stage with (Daniel, 2026-11-21):
     generator_particles and vertices packaged, PU200 1000 chunks of 100 (events 0-99,999);
   * a provenance record per run and stage, commit must be on a pushed branch,
     .git_commit_success written by the packaging stage only;
-  * Pandora in the published optimised reco image colliderml-reco:20261127 (Daniel 2026-11-27);
+  * Pandora in the published optimised reco image colliderml-reco:20261210;
   * the per-event reset of the CLHEP RandGauss cache in DDCaloDigi (reset_randgauss_per_event, Daniel 2026-11-29);
   * all outputs under data/ColliderML/staging/simulation (VERIFICATION_PLAN_v3_1 II.0);
     publication is a later, separate rename.
@@ -183,14 +183,10 @@ def sub_once(pattern, repl, text, name):
 # the tag can move, the launch record binds the image id. The archive is a save of the pulled image.
 SIM_IMAGE = "ghcr.io/opendatadetector/sw:pr-9"
 SIM_TARBALL = "/global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/sw_pr9_20261207b.tar"
-# Pandora (Daniel, 2026-11-27): the optimised Pandora build, published as
-# ghcr.io/opendatadetector/colliderml-reco:20261127 (manifest digest
-# sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9, image id a61ba905..., ECAL gap
-# correction off, image/colliderml-reco/), equal to reco:20261106 on 1,817 validation events
-# (image/colliderml-reco/validation/RESULTS.md), about 22 s per PU200 event instead of about 15 min. There is no
-# archive of this build: the image is taken from the podman-hpc store; the launch record binds its full id and
-# the registry digest. Simulation inputs and ddsim are unchanged.
-PANDORA_IMAGE = "ghcr.io/opendatadetector/colliderml-reco:20261127"
+# Pandora: the optimised build (Daniel, 2026-11-27) with the calorimeter time window on every contribution
+# (2026-12-10). Recipe image/colliderml-reco/; it differs from 20261127 in libk4GaudiPandoraPlugins.so alone. No
+# archive: the image is taken from the podman-hpc store, the launch record binds its id and the registry digest.
+PANDORA_IMAGE = "ghcr.io/opendatadetector/colliderml-reco:20261210"
 
 
 def build(src, dst, kind, base):

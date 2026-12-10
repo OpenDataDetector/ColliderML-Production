@@ -39,7 +39,7 @@ else. Override them per run with `--sim-image` / `--reco-image`.
 | Image | Runs | Size |
 |---|---|---|
 | sim: `ghcr.io/opendatadetector/sw:pr-8` | generation, Geant4, ACTS, truth tables, packaging | 6 GB unpacked |
-| reco: `ghcr.io/opendatadetector/colliderml-reco:20261127` | calorimeter digitisation, Pandora, calo and PFO tables | 27 GB unpacked |
+| reco: `ghcr.io/opendatadetector/colliderml-reco:20261210` | calorimeter digitisation, Pandora, calo and PFO tables | 27 GB unpacked |
 
 The reco image is built from `image/colliderml-reco/` (recipe, pinned sources,
 patches and its validation against the image that produced the v23 pilot runs).

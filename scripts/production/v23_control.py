@@ -21,9 +21,6 @@ size), independently of the stage code, and compared with what the attempt recor
   reconcile    LAUNCH.json --campaign C [--apply] [--purge-failed]
                stale unit locks (owner job ended), interrupted attempts, temporary shards
   budget       LAUNCH.json [--add-node-hours X]   consumed (sacct of the ledger jobs) + forecast <= cap
-  dispatch     LAUNCH.json --campaign C --stage S --units FILE --nodes N --time HH:MM:SS --per-wave W
-               [--qos Q] [--submit]   (check, upstream audit, plan barrier and budget gate, then sbatch)
-               (--stage verify: chunk verification blocks, scripts/production/verify_blocks.sh)
   unit-check   LAUNCH.json --config CFG --units a,b   (worker side, run_runs_interactive.sh: this node's identity
                and the per-unit dispatch rule before any write)
   verify-chunk LAUNCH.json --campaign C --chunk K     (one chunk with the frozen verifier and arguments)
@@ -150,8 +147,8 @@ def contributors(i: int, chunk: int, release: int, run_size: int) -> list[dict]:
     return out
 
 
-DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"            # the pinned launch record digest (dispatch exports it)
-AUTH_SHA_ENV = "COLLIDERML_AUTHORIZATION_SHA256"   # the authorization sha256 (dispatch exports it)
+DIGEST_ENV = "COLLIDERML_LAUNCH_DIGEST"            # the pinned launch record digest (run_v23.py exports it)
+AUTH_SHA_ENV = "COLLIDERML_AUTHORIZATION_SHA256"   # the authorization sha256 (run_v23.py exports it)
 
 
 def pinned_digest(cli_value: str | None = None) -> str | None:
@@ -1974,9 +1971,10 @@ def unit_dispatch_problems(rec: dict, cr: dict, stage: str, u: int, jobs, cache:
             probs.append(f"verify {u}: a current passing report exists")
         return probs
     s = unit_state(rec, cr, stage, u, jobs)
-    if s["state"] not in ("missing", "failed", "interrupted"):
+    named = os.environ.get("COLLIDERML_REPLACE_ACCEPTED") == str(u)         # the operator decided on this unit (runbook)
+    if s["state"] not in ("missing", "failed", "interrupted", *(("accepted", "replacement_incomplete") if named else ())):
         probs.append(f"{stage} {u}: {s['state']} {s.get('why', '')}: not a unit to dispatch")
-    if s.get("n_failed", 0) >= 2:
+    if s.get("n_failed", 0) >= 2 and not named:
         probs.append(f"{stage} {u}: {s['n_failed']} failed attempts: the stage stops for a decision")
     probs += upstream_problems(rec, cr, stage, u, jobs, cache)
     upstage = {"pandora_reco": "digitization", "reco_tables": "pandora_reco"}.get(stage)
@@ -2504,26 +2502,6 @@ def budget(rec: dict, add_node_hours: float = 0.0, verbose: bool = True, entries
     if verbose:
         print(json.dumps(rep, indent=1))
     return ok, rep
-
-
-class _LedgerLock:
-    """Exclusive lock on the ledger (flock), held from the budget check to the reservation and the submission."""
-    def __init__(self, rec):
-        self.path = Path(rec["budget"]["ledger"]).with_suffix(".lock")
-
-    def __enter__(self):
-        import fcntl
-        self.f = open(self.path, "a")
-        try:
-            fcntl.flock(self.f, fcntl.LOCK_EX)
-        except OSError as e:        # CFS on a compute node has no flock (errno 524; pilot 2026-12-10)
-            raise SystemExit(f"dispatch refused: no lock on {self.path} ({e}); run dispatch on a login node")
-        return self
-
-    def __exit__(self, *exc):
-        import fcntl
-        fcntl.flock(self.f, fcntl.LOCK_UN)
-        self.f.close()
 
 
 def _ledger_append(rec, entry: dict) -> None:
@@ -3518,11 +3496,6 @@ def main(argv=None) -> int:
     p = sub.add_parser("reconcile"); p.add_argument("record"); p.add_argument("--campaign", required=True)
     p.add_argument("--apply", action="store_true"); p.add_argument("--purge-failed", action="store_true")
     p = sub.add_parser("budget"); p.add_argument("record"); p.add_argument("--add-node-hours", type=float, default=0.0)
-    p = sub.add_parser("dispatch"); p.add_argument("record"); p.add_argument("--campaign", required=True)
-    p.add_argument("--stage", required=True, choices=STAGES + [VERIFY]); p.add_argument("--units", required=True)
-    p.add_argument("--nodes", type=int, required=True); p.add_argument("--time", required=True)
-    p.add_argument("--per-wave", type=int, required=True); p.add_argument("--qos", default="regular")
-    p.add_argument("--account", default="m4958"); p.add_argument("--submit", action="store_true")
     p = sub.add_parser("unit-check", help="worker side: the node's identity and the per-unit rule before any write")
     p.add_argument("record"); p.add_argument("--config", required=True); p.add_argument("--units", required=True)
     p = sub.add_parser("verify-chunk", help="verification of one chunk with the frozen verifier and arguments")
@@ -3641,84 +3614,6 @@ def main(argv=None) -> int:
     if a.cmd == "budget":
         ok, _ = budget(rec, a.add_node_hours)
         return 0 if ok else 1
-    if a.cmd == "dispatch":
-        cr = camp(rec, a.campaign)
-        units = [int(x) for x in Path(a.units).read_text().split()]
-        raw = "".join(f"{u}\n" for u in units)        # one unit per line, as the Slurm drivers read it
-        probs = check(rec)          # includes production_record_problems (C4)
-        if is_production_record(rec) and a.stage != VERIFY:
-            probs += staging_marker_problems(a.campaign, cr)
-        probs += first_block_problems(rec, a.campaign, a.stage, units)
-        probs += extension_gate_problems(rec, a.campaign, a.stage, units)
-        expected = set(units_of(cr, "package_parquet" if a.stage == VERIFY else a.stage))
-        if not units:
-            probs.append("empty unit list")
-        if len(set(units)) != len(units):
-            probs.append("duplicate units in the list")
-        out_of = sorted(set(units) - expected)
-        if out_of:
-            probs.append(f"units {out_of[:10]} are not expected units of {a.stage}")
-        try:
-            block_nh = a.nodes * parse_time_limit(a.time)
-        except ValueError as e:
-            probs.append(str(e)); block_nh = 0.0
-        if a.nodes <= 0 or a.per_wave <= 0:
-            probs.append("nodes and per-wave must be positive")
-        jobs = live_jobs()
-        cache = {}
-        for u in sorted(set(units) & expected):
-            probs += unit_dispatch_problems(rec, cr, a.stage, u, jobs, cache)
-        # the block is sealed: a read-only, content-addressed copy of the unit list; the driver refuses another one
-        digest = hashlib.sha256(raw.encode()).hexdigest()
-        sealed = Path(rec["budget"]["ledger"]).parent / "units" / f"{a.campaign}.{a.stage}.{digest[:16]}.txt"
-        if probs:
-            print("\n".join(probs[:100]))
-            print(f"dispatch refused: {len(probs)} problem(s)")
-            return 1
-        recp = Path(a.record).resolve()
-        with _LedgerLock(rec):
-            ok, rep_ = budget(rec, block_nh, verbose=False)
-            if not ok:
-                print(f"dispatch refused: budget: consumed {rep_['consumed']} + forecast {rep_['forecast']} + block "
-                      f"{block_nh:.1f} > cap {rep_['cap']}")
-                return 1
-            sealed.parent.mkdir(parents=True, exist_ok=True)
-            slurm = sealed.parent.with_name("slurm")     # not the working directory: a file in the checkout makes it
-            slurm.mkdir(exist_ok=True)                   # dirty and every job would refuse it (pilot 2026-12-10)
-            if not sealed.exists():
-                sealed.write_text(raw)
-                os.chmod(sealed, 0o440)
-            # every execution node repeats check (images on that node) and the per-unit rule before any write:
-            # run_runs_interactive.sh calls `unit-check` when COLLIDERML_LAUNCH_RECORD is set
-            if a.stage == VERIFY:
-                body = f"bash {REPO}/scripts/production/verify_blocks.sh {recp} {a.campaign} {sealed} {a.per_wave}"
-            else:
-                body = f"bash {REPO}/scripts/cli/run_blocks_multinode.sh {cr['stages'][a.stage]['config']} --units {sealed} {a.per_wave}"
-            cmd = ["sbatch", "-A", a.account, "-C", "cpu", "-q", a.qos, "-N", str(a.nodes), "-t", a.time,
-                   "-J", f"v23-{a.campaign}-{a.stage}", "-o", f"{slurm}/%x_%j.out", "--wrap",
-                   f"export COLLIDERML_APPROVED_SHA={rec['approved_sha']} COLLIDERML_UNITS_SHA256={digest} "
-                   f"COLLIDERML_LAUNCH_RECORD={recp} COLLIDERML_CAMPAIGN={a.campaign} "
-                   f"{DIGEST_ENV}={rec['digest']} {AUTH_SHA_ENV}={rec.get('authorization_sha256') or ''}; "
-                   f"cd {REPO} && [ \"$(git rev-parse HEAD)\" = {rec['approved_sha']} ] && "
-                   f"{sys.executable} {REPO}/scripts/production/v23_control.py check {recp} "
-                   f"--launch-digest {rec['digest']} && {body}"]
-            print(" ".join(cmd))
-            if not a.submit:
-                return 0
-            resv = f"{a.campaign}.{a.stage}.{digest[:16]}.{datetime.datetime.utcnow().strftime('%Y%m%dT%H%M%S%f')}"
-            _ledger_append(rec, {"kind": "reservation", "reservation": resv, "campaign": a.campaign, "stage": a.stage,
-                                 "units_file": str(sealed), "units_sha256": digest, "n_units": len(units),
-                                 "nodes": a.nodes, "time_limit_h": block_nh / a.nodes,
-                                 "utc": datetime.datetime.utcnow().isoformat() + "Z"})
-            out = subprocess.run(cmd, capture_output=True, text=True)
-            if out.returncode != 0:
-                print(out.stderr)
-                return 1        # the reservation stays charged at its full limit until reconciled by hand
-            jid = out.stdout.split()[-1]
-            _ledger_append(rec, {"kind": "submitted", "reservation": resv, "job_id": jid,
-                                 "utc": datetime.datetime.utcnow().isoformat() + "Z"})
-        print(f"submitted {jid}")
-        return 0
     if a.cmd == "unit-check":
         return unit_check(rec, a.config, a.units)
     if a.cmd == "verify-chunk":
