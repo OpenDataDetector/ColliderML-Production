@@ -29,6 +29,7 @@ import v23_control as vc  # noqa: E402
 
 P5, BLOCK, FINAL = "p5", "block", "final"
 MAX_ERRORS = 100            # polls in a row without Slurm or the file system before the driver gives up, two hours
+LOST_LIMIT_S = 1800         # a unit whose job is gone and whose lock cannot be cleared needs the operator
 WAVE_LIMIT_MIN = 150        # a wave that hangs is ended by Slurm; the longest one takes under an hour
 ORDER = [P5, BLOCK, vc.VERIFY, "package_parquet", "reco_tables", "pandora_reco", "digitization"]   # downstream first
 # units per node and wave, and the minutes an allocation must still have when the wave starts
@@ -62,7 +63,7 @@ class Campaign:
         if stage == P5:
             return not vc.tracking_bound_problems(self.rec, self.cname, self.vdir / "tracking_bound.json")
         if stage == BLOCK:
-            return not vc.extension_block_problems(self.rec, self.cname, u, None, jobs)
+            return not self.incomplete(u).exists() and not vc.extension_block_problems(self.rec, self.cname, u, None, jobs)
         if stage == vc.VERIFY:
             return vc.verification_current(self.rec, self.cr, u, jobs)[0] is True
         st = vc.unit_state(self.rec, self.cr, stage, u, jobs)
@@ -93,14 +94,15 @@ class Campaign:
     def close_gates(self):
         for s in (P5, BLOCK):
             for u in self.done[s]:
-                if s == P5 or not self.incomplete(u).exists():
-                    self.gate(s, u).unlink(missing_ok=True)
+                self.gate(s, u).unlink(missing_ok=True)
 
-    def failed_gates(self) -> list:
-        """P5 and block checks that failed, were killed or lost their node: only the operator repeats them."""
-        out = {f"{s} {u}" for s in (P5, BLOCK) for u in self.units[s] if u not in self.flying[s]
+    def failed_gates(self, stage=None, ended=()) -> list:
+        """P5 and block checks that failed, were killed or lost their node: only the operator repeats them.
+        ended: units of the stage whose wave is over, still counted as running."""
+        flying = {s: self.flying[s] - set(ended if s == stage else ()) for s in (P5, BLOCK)}
+        out = {f"{s} {u}" for s in (P5, BLOCK) for u in self.units[s] if u not in flying[s]
                and (self.gate(s, u).exists() or (s == BLOCK and self.incomplete(u).exists()))}
-        if not self.flying[P5] and (self.vdir / "tracking_bound.json").exists() and not self.finished(P5, 0):
+        if not flying[P5] and (self.vdir / "tracking_bound.json").exists() and not self.finished(P5, 0):
             out.add("p5 0")
         return sorted(out | set(vc.ext_stopped(self.cr) if self.ea else []))
 
@@ -326,11 +328,16 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
         jobs = al.jobs()
         if jobs is None:
             raise OSError("squeue does not answer")
-        if jobs:
+        if any(v[0] == "RUNNING" for v in jobs.values()):       # a pending request is not a grant
             al.refused = 0.0
         for w in [w for w in waves if w["p"].poll() is not None]:
             stage, us = w["stage"], w["units"]
             ok, rc, held = end_wave(w, jobs)
+            gates = []
+            if stage in (P5, BLOCK):        # decided before the wave is forgotten: an error here repeats this, not the check
+                c.done[stage] |= ok
+                c.close_gates()
+                gates = c.failed_gates(stage, us)
             waves.remove(w)
             c.flying.get(stage, set()).difference_update(us)
             if stage == FINAL:
@@ -341,14 +348,12 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
             say(f"{stage} {us[0]}..{us[-1]} on {w['node']}: {len(ok)} of {len(us)} done in {(time.time() - w['t0']) / 60:.0f} min")
             if not ok or held:
                 bad.add((w["job"], w["node"]))
-            c.close_gates()
-            gates = c.failed_gates() if stage in (P5, BLOCK) else []
             if gates:
                 stop = f"failed: {gates}, see {w['log']}"
                 continue
             for u in set(us) - ok:
                 if u in held:
-                    lost[stage, u] = w["job"]
+                    lost[stage, u] = (w["job"], time.time())
                     c.flying[stage].add(u)
                     continue
                 fails[stage, u] = fails.get((stage, u), 0) + 1
@@ -356,9 +361,15 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
                     c.aside.setdefault((stage, u), f"failed twice, see {w['log']}")
         if lost:
             live = vc.live_jobs()
-            if any(j not in jobs for j in lost.values()):
+            if any(j not in jobs for j, _ in lost.values()):
                 reconcile(logs / "reconcile.log")
-            for (stage, u), j in list(lost.items()):
+            for (stage, u), (j, t0) in list(lost.items()):
+                if j in jobs:
+                    lost[stage, u] = (j, time.time())           # the clock starts when the job is gone
+                elif time.time() - t0 > LOST_LIMIT_S:
+                    c.aside[stage, u] = f"still locked after its job ended (see {logs}/reconcile.log and {vc.prov_dir(c.cr, stage, u)[0]})"
+                    del lost[stage, u]
+                    continue
                 if live is not None and (j not in jobs or stage in vc.STAGES) and not c.locked(stage, u, live):
                     del lost[stage, u]
                     c.flying[stage].discard(u)

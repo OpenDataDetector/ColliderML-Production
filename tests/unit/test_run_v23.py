@@ -352,3 +352,50 @@ def test_a_grant_that_accounting_does_not_know_yet_is_bound_by_its_live_name(al,
         stdout=f"88|RUNNING|3:00:00|n1|{resv}\n" if cmd[0] == "squeue" else "", returncode=0))
     al.settle()
     assert kinds(al)[-1] == ("submitted", "88")
+
+
+def test_an_error_while_a_gate_is_read_does_not_repeat_the_check(fake, monkeypatch):
+    real, gone, n, read = fake.popen, [], [], fake.c.failed_gates
+    def popen(cmd, **k):
+        if cmd[-1][0] != "p5":
+            return real(cmd, **k)
+        gone.append(1)
+        return argparse.Namespace(poll=lambda: 1, returncode=1)
+    def failed_gates(*a):
+        n.append(1)
+        if len(n) == 1:
+            raise OSError("stale file handle")
+        return read(*a)
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    monkeypatch.setattr(fake.c, "failed_gates", failed_gates)
+    assert fake.run() == 1 and len(gone) == 1
+
+
+def test_a_block_with_a_marker_left_is_not_finished(fake, monkeypatch):
+    monkeypatch.undo()
+    monkeypatch.setattr(vc, "extension_block_problems", lambda *a: [])
+    m = fake.c.incomplete(2); m.parent.mkdir(parents=True, exist_ok=True)
+    assert rv.Campaign.finished(fake.c, "block", 2)
+    m.write_text("")
+    assert not rv.Campaign.finished(fake.c, "block", 2)
+
+
+def test_pending_requests_do_not_reset_the_clock_of_refusals(fake, monkeypatch):
+    t = [1e9]
+    monkeypatch.setattr(rv.time, "time", lambda: t[0])
+    monkeypatch.setattr(rv.time, "sleep", lambda s: t.__setitem__(0, t[0] + 60))
+    al = argparse.Namespace(jobs=lambda: {"1": ("PENDING", 0, [])} if int(t[0] / 60) % 2 else {}, request=None, over="", refused=0.0,
+                            want=lambda j: setattr(al, "refused", al.refused or t[0]), a=argparse.Namespace(allocations=2))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 1 and 7200 <= t[0] - 1e9 < 8000
+
+
+def test_a_lock_that_cannot_be_cleared_ends_the_wait(fake, monkeypatch):
+    t = [1e9]
+    monkeypatch.setattr(rv.time, "time", lambda: t[0])
+    monkeypatch.setattr(rv.time, "sleep", lambda s: t.__setitem__(0, t[0] + 60))
+    fake.bad["digitization", 3] = 1
+    fake.locks.add(("digitization", 3))
+    al = argparse.Namespace(jobs=lambda: {"2": ("RUNNING", 200, ["n5"])} if fake.started else {"1": ("RUNNING", 200, ["n1"])},
+                            want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 1
+    assert "still locked" in fake.c.aside["digitization", 3] and t[0] - 1e9 < 3000
