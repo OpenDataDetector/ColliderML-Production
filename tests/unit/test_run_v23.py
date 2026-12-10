@@ -174,7 +174,7 @@ def test_a_restart_binds_or_releases_open_reservations(al, monkeypatch):
     rows[0]["utc"] = rows[1]["utc"] = "2026-12-01T00:00:00Z"
     f.write_text("".join(json.dumps(x) + "\n" for x in rows))
     monkeypatch.setattr(rv.subprocess, "run", lambda cmd, **k: argparse.Namespace(
-        stdout="77\n" if cmd[cmd.index("--name") + 1] == old else "", returncode=0))
+        stdout="77\n" if "--name" in cmd and cmd[cmd.index("--name") + 1] == old else "", returncode=0))
     al.settle(); al.settle()
     assert {e["reservation"]: (e["kind"], e.get("job_id")) for e in vc._ledger_entries(al.rec)} == {
         old: ("submitted", "77"), gone: ("released", None), young: ("reservation", None)}
@@ -211,8 +211,9 @@ def test_failed_gates_are_found_at_the_start(fake):
     fake.c.vdir.mkdir(parents=True)
     assert fake.c.failed_gates() == []
     (fake.c.vdir / "tracking_bound.json").write_text("{}")
+    fake.ok.discard(("p5", 0))
     rep = vc.ext_paths(fake.c.cr, 1)[0]; rep.parent.mkdir(parents=True, exist_ok=True); rep.write_text("{}")
-    assert fake.c.failed_gates() == ["block0001.json", "P5"]
+    assert fake.c.failed_gates() == ["block0001.json", "p5 0"]
 
 
 def test_units_of_a_lost_allocation_wait_and_are_not_failures(fake, monkeypatch):
@@ -294,7 +295,7 @@ def test_a_killed_block_check_is_a_failed_gate_also_when_its_job_is_gone(fake, m
     al = argparse.Namespace(jobs=lambda: {"2": ("RUNNING", 200, ["n5"])} if gone else {"1": ("RUNNING", 200, ["n1"])},
                             want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
     assert rv.run(fake.c, al, fake.log, poll_s=0) == 1 and len(gone) == 1
-    assert fake.c.failed_gates() == ["block0000.incomplete"]
+    assert fake.c.failed_gates() == ["block 0", "block0000.incomplete"]
 
 
 def test_retry_gates_runs_nothing_else_until_they_pass(fake):
@@ -313,3 +314,41 @@ def test_silent_slurm_is_counted_and_ends_the_driver(fake, monkeypatch):
     with pytest.raises(OSError):
         rv.run(fake.c, al, fake.log, poll_s=0)
     assert len(n) == rv.MAX_ERRORS and fake.started == []
+
+
+@pytest.mark.parametrize("stage, n_before", [("p5", 1), ("block", 1)])
+def test_a_check_that_lost_its_allocation_stops_for_a_decision_also_after_a_restart(fake, monkeypatch, stage, n_before):
+    real, gone = fake.popen, []
+    def popen(cmd, **k):
+        if cmd[-1][0] != stage or gone:
+            return real(cmd, **k)
+        gone.append(1)
+        if stage == "block":            # killed before it wrote more than its empty marker
+            m = fake.c.incomplete(0); m.parent.mkdir(parents=True, exist_ok=True); m.write_text("")
+        return argparse.Namespace(poll=lambda: 1, returncode=1)
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    al = argparse.Namespace(jobs=lambda: {"2": ("RUNNING", 200, ["n5"])} if gone else {"1": ("RUNNING", 200, ["n1"])},
+                            want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 1
+    c = rv.Campaign(fake.rec, fake.log / "launch.json", CAMP); c.command = lambda s, us: [(s, us)]
+    c.scan(); c.close_gates()
+    assert c.failed_gates() == [f"{stage} 0"]
+    c.gates_first = True            # --retry-gates: only the check runs, and what waits for it goes on afterwards
+    assert c.next_wave() == (stage, [0])
+    if stage == "block":
+        fake.c.incomplete(0).unlink()
+    assert rv.run(c, al, fake.log, poll_s=0) == 0 and c.failed_gates() == [] and not list(fake.log.glob("gate_*"))
+
+
+def test_refusals_count_only_while_there_is_no_allocation(fake, monkeypatch):
+    al = argparse.Namespace(jobs=lambda: {"1": ("RUNNING", 200, ["n1"])}, want=lambda j: setattr(al, "refused", 1.0), request=None,
+                            over="", refused=1.0, a=argparse.Namespace(allocations=2))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 0
+
+
+def test_a_grant_that_accounting_does_not_know_yet_is_bound_by_its_live_name(al, monkeypatch):
+    resv = al.reserve(4.0)
+    monkeypatch.setattr(rv.subprocess, "run", lambda cmd, **k: argparse.Namespace(
+        stdout=f"88|RUNNING|3:00:00|n1|{resv}\n" if cmd[0] == "squeue" else "", returncode=0))
+    al.settle()
+    assert kinds(al)[-1] == ("submitted", "88")

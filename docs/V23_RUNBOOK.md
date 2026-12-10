@@ -116,7 +116,7 @@ $C status $R/launch_record.json --campaign hard_scatter --stage pandora_reco
 | `stale_lock`, `interrupted` | repeat the driver command: it first clears the locks of ended jobs |
 | the same unit failed twice | read its log, fix the cause, run the unit by name (below), repeat the driver command |
 | `mismatch` | the unit was made by other code, another config or image: find out why before replacing it |
-| P5 or a block failed | a physics decision: read the report in `<version>/verification/`. `--retry-gates` checks it again |
+| P5 or a block failed | a physics decision: read the report in `<version>/verification/`. `--retry-gates` checks it again. A check that lost its node also stops here |
 | an accepted output is damaged | replace the unit by name (below) |
 
 Run one unit by name (here chunk 5), inside an allocation of one node and with the driver stopped.
