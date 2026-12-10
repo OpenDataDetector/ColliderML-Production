@@ -364,18 +364,17 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
             if any(j not in jobs for j, _ in lost.values()):
                 reconcile(logs / "reconcile.log")
             for (stage, u), (j, t0) in list(lost.items()):
-                if j in jobs:
-                    lost[stage, u] = (j, time.time())           # the clock starts when the job is gone
-                elif time.time() - t0 > LOST_LIMIT_S:
-                    c.aside[stage, u] = f"still locked after its job ended (see {logs}/reconcile.log and {vc.prov_dir(c.cr, stage, u)[0]})"
-                    del lost[stage, u]
-                    continue
                 if live is not None and (j not in jobs or stage in vc.STAGES) and not c.locked(stage, u, live):
                     del lost[stage, u]
                     c.flying[stage].discard(u)
                     if c.finished(stage, u, live):
                         c.done[stage].add(u)
                     say(f"{stage} {u} is free again: {'accepted' if u in c.done[stage] else 'it runs again'}")
+                elif j in jobs:
+                    lost[stage, u] = (j, time.time())           # the clock starts when the job is gone
+                elif time.time() - t0 > LOST_LIMIT_S:
+                    c.aside[stage, u] = f"still locked after its job ended (see {logs}/reconcile.log and {vc.prov_dir(c.cr, stage, u)[0]})"
+                    del lost[stage, u]
         if len(c.aside) >= 3:
             stop = stop or f"three units need a decision: {c.aside}"
         if stop_file.exists():
@@ -389,6 +388,10 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
         used = {w["node"] for w in waves}
         free = [(left, j, n) for j, (state, left, nodes) in jobs.items() for n in nodes if n not in used and (j, n) not in bad]
         waiting = False
+        if not stop and not c.gates_first and c.failed_gates():     # read from disk before anything starts, whatever happened before
+            stop = f"failed: {c.failed_gates()}"
+            if not waves:
+                return None             # the next poll prints the reason and ends
         while not stop:
             nxt = (FINAL, [0]) if c.complete() and not waves else c.next_wave()
             if nxt is None:

@@ -354,6 +354,22 @@ def test_a_grant_that_accounting_does_not_know_yet_is_bound_by_its_live_name(al,
     assert kinds(al)[-1] == ("submitted", "88")
 
 
+def test_an_error_while_the_end_of_a_check_is_logged_does_not_repeat_it(fake, monkeypatch):
+    real, started, broken = fake.popen, [], []
+    def popen(cmd, **k):
+        if cmd[-1][0] != "p5":
+            return real(cmd, **k)
+        started.append(1)
+        return argparse.Namespace(poll=lambda: 1, returncode=1)
+    def say(*x):
+        if str(x[0]).startswith("p5") and not broken:
+            broken.append(1)
+            raise OSError("log not writable")
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    monkeypatch.setattr(rv, "say", say)
+    assert fake.run() == 1 and started == [1] and broken == [1]
+
+
 def test_an_error_while_a_gate_is_read_does_not_repeat_the_check(fake, monkeypatch):
     real, gone, n, read = fake.popen, [], [], fake.c.failed_gates
     def popen(cmd, **k):
