@@ -35,6 +35,7 @@ cd ColliderML-Production
 podman-hpc pull ghcr.io/opendatadetector/sw:pr-9
 podman-hpc pull ghcr.io/opendatadetector/colliderml-reco:20261210
 podman-hpc load -i /global/cfs/cdirs/m4958/usr/danieltm/ColliderML/images/colliderml_reco_20261106.tar      # reco tables
+podman-hpc migrate localhost/colliderml/reco:20261106
 
 export PY=/global/homes/d/danieltm/.conda/envs/collider-env/bin/python    # Python 3.11 with pyarrow, pyyaml, numpy, uproot, awkward
 C="$PY scripts/production/v23_control.py"
@@ -63,7 +64,7 @@ The pilot passed when `run.log` ends with `all units accepted and the final chec
 1. Make the inputs and reference tables read-only. The freeze refuses writable ones.
 2. Hash them (two node-hours, in a job). The commands are below.
 3. Create the staging tree: `$PY scripts/production/prepare_v23.py --production`.
-4. Write the authorization file. `DECISIONS.md` is the record of the decisions, kept outside the checkout. The person named in it reads it and confirms its sha256.
+4. Write the authorization file. `$R/DECISIONS.md` is the record of the decisions. The person named in it reads it and confirms its sha256.
 
 ```bash
 R=/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/v23_run; mkdir $R
@@ -73,7 +74,7 @@ for K in inputs reference; do
       --out $R/${K}_manifest.json
 done
 $PY scripts/production/prepare_v23.py --production
-$PY scripts/production/prepare_v23.py --authorization $R/authorization.json --by "NAME" --decision DECISIONS.md
+$PY scripts/production/prepare_v23.py --authorization $R/authorization.json --by "NAME" --decision $R/DECISIONS.md
 $C freeze configs_production/v23_launch_spec.yaml --out $R/launch_record.json \
     --authorization $R/authorization.json --authorization-sha256 SHA256 \
     --input-manifest $R/inputs_manifest.json --reference-manifest $R/reference_manifest.json
@@ -137,11 +138,11 @@ When the driver reports a complete campaign, in a job of one node:
 
 ```bash
 V=/global/cfs/cdirs/m4958/data/ColliderML/staging/simulation/hard_scatter/ttbar/v23; L=$R/launch_record.json
-cp DATA_CARD.md $V/README.md; mkdir $V/configs; cp configs_production/hard_scatter/ttbar/v23/*.yaml $V/configs/
+cp $R/DATA_CARD.md $V/README.md; mkdir $V/configs; cp configs_production/hard_scatter/ttbar/v23/*.yaml $V/configs/
 $C rehash $L --campaign hard_scatter                       # the inputs still have the frozen checksums
 $PY scripts/production/finalize_version.py configs_production/hard_scatter/ttbar/v23/package_parquet_config.yaml \
-    --approved-sha $(git rev-parse HEAD) --launch-record $L --campaign hard_scatter --decision DECISIONS.md
-$C release inventory $L --campaign hard_scatter --manifest $R/hard_scatter_manifest.json --decision DECISIONS.md
+    --approved-sha $(git rev-parse HEAD) --launch-record $L --campaign hard_scatter --decision $R/DECISIONS.md
+$C release inventory $L --campaign hard_scatter --manifest $R/hard_scatter_manifest.json --decision $R/DECISIONS.md
 ```
 
 `finalize_version.py` checks every condition again and marks the version as final. Nothing can be written to it
@@ -154,5 +155,7 @@ P=/global/cfs/cdirs/m4958/data/ColliderML/simulation
 $C release preflight $L --campaign hard_scatter --published-root $P
 $C release publish $L --campaign hard_scatter --published-root $P --manifest $R/hard_scatter_manifest.json \
     --manifest-digest MANIFEST_DIGEST
-$C release verify-bytes $L --campaign hard_scatter --published-root $P
+$C release verify-bytes $L --campaign hard_scatter --published-root $P --remote-listing LISTING.json
 ```
+
+`LISTING.json` maps the path of each file on the web portal to the sha256 of a download.

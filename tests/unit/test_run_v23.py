@@ -168,19 +168,38 @@ def test_an_allocation_is_charged_before_it_is_requested(al, monkeypatch, text, 
 
 
 def test_a_restart_binds_or_releases_open_reservations(al, monkeypatch):
-    al.reserve(4.0); al.reserve(4.0)
-    monkeypatch.setattr(rv.subprocess, "run", lambda *a, **k: argparse.Namespace(stdout="77\n", returncode=0))
+    """By the job name, which is the reservation: an earlier refused job of the campaign is never bound to it."""
+    old, gone, young = al.reserve(4.0), al.reserve(4.0), al.reserve(4.0)
+    f = Path(al.rec["budget"]["ledger"]); rows = [json.loads(x) for x in f.read_text().splitlines()]
+    rows[0]["utc"] = rows[1]["utc"] = "2026-12-01T00:00:00Z"
+    f.write_text("".join(json.dumps(x) + "\n" for x in rows))
+    monkeypatch.setattr(rv.subprocess, "run", lambda cmd, **k: argparse.Namespace(
+        stdout="77\n" if cmd[cmd.index("--name") + 1] == old else "", returncode=0))
     al.settle(); al.settle()
-    assert kinds(al) == [("reservation", None)] * 2 + [("submitted", "77"), ("released", None)]
+    assert {e["reservation"]: (e["kind"], e.get("job_id")) for e in vc._ledger_entries(al.rec)} == {
+        old: ("submitted", "77"), gone: ("released", None), young: ("reservation", None)}
+    assert len(kinds(al)) == 5
+
+
+def test_only_jobs_of_this_record_are_adopted(al, monkeypatch):
+    def run(cmd, **k):
+        out = f"1|RUNNING|3:59:00|n1|{al.name}.x\n2|RUNNING|1:00|n2|other|job\n3|PENDING|4:00:00||{al.name}.y\n" if cmd[0] == "squeue" else "n1\n"
+        return argparse.Namespace(stdout=out, returncode=0)
+    monkeypatch.setattr(rv.subprocess, "run", run)
+    assert al.jobs() == {"1": ("RUNNING", 239, ["n1"]), "3": ("PENDING", 240, [])}
 
 
 def test_no_node_is_used_while_old_steps_run_or_slurm_is_silent(al, monkeypatch):
-    run = lambda *a, **k: argparse.Namespace(stdout=out, returncode=rc)
+    def run(cmd, **k):
+        assert cmd[:3] == ["scontrol", "show", "step"]
+        if rc:
+            raise rv.subprocess.CalledProcessError(rc, cmd)
+        return argparse.Namespace(stdout=out, returncode=0)
     monkeypatch.setattr(rv.subprocess, "run", run)
     monkeypatch.setattr(al, "jobs", lambda: {"77": ("RUNNING", 100, ["n1"])})
-    out, rc = "77.extern\n77.3\n", 0
+    out, rc = "StepId=77.extern UserId=1\nStepId=77.3 UserId=1\n", 0
     assert al.busy()
-    out = "77.extern\n"
+    out = "StepId=77.extern UserId=1\n"
     assert not al.busy()
     rc = 1
     assert al.busy()
@@ -193,7 +212,7 @@ def test_failed_gates_are_found_at_the_start(fake):
     assert fake.c.failed_gates() == []
     (fake.c.vdir / "tracking_bound.json").write_text("{}")
     rep = vc.ext_paths(fake.c.cr, 1)[0]; rep.parent.mkdir(parents=True, exist_ok=True); rep.write_text("{}")
-    assert fake.c.failed_gates() == ["block 1", "P5"]
+    assert fake.c.failed_gates() == ["block0001.json", "P5"]
 
 
 def test_units_of_a_lost_allocation_wait_and_are_not_failures(fake, monkeypatch):
@@ -246,3 +265,51 @@ def test_a_unit_still_locked_on_a_dead_node_waits_for_the_end_of_the_job(fake, m
     al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
     assert rv.run(fake.c, al, fake.log, poll_s=0) == 0 and fake.c.aside == {}
     assert [x for x in fake.started if x[0] == "digitization"][1] == ("digitization", [3], "n5")
+
+
+def test_a_unit_that_another_wave_still_runs_is_taken_over_when_its_lock_is_gone(fake):
+    fake.bad["digitization", 3] = 1
+    fake.locks.add(("digitization", 3))
+    n = []
+    def jobs():
+        n.append(1)
+        if len(n) == 10:            # the other wave finished the unit; the job goes on
+            fake.locks.clear(); fake.ok.add(("digitization", 3))
+        return {"1": ("RUNNING", 200, ["n1", "n2"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 0
+    assert sum(3 in x[1] for x in fake.started if x[0] == "digitization") == 1
+
+
+def test_a_killed_block_check_is_a_failed_gate_also_when_its_job_is_gone(fake, monkeypatch):
+    real = fake.popen
+    def popen(cmd, **k):
+        if cmd[-1][0] != "block":
+            return real(cmd, **k)
+        m = vc.ext_paths(fake.c.cr, 0)[0].with_suffix(".incomplete"); m.parent.mkdir(parents=True, exist_ok=True); m.write_text("failed")
+        gone.append(1)
+        return argparse.Namespace(poll=lambda: 1, returncode=1)
+    gone = []
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    al = argparse.Namespace(jobs=lambda: {"2": ("RUNNING", 200, ["n5"])} if gone else {"1": ("RUNNING", 200, ["n1"])},
+                            want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    assert rv.run(fake.c, al, fake.log, poll_s=0) == 1 and len(gone) == 1
+    assert fake.c.failed_gates() == ["block0000.incomplete"]
+
+
+def test_retry_gates_runs_nothing_else_until_they_pass(fake):
+    fake.ok = {("digitization", u) for u in range(9)} | {("p5", 0)}
+    fake.c.scan()
+    fake.c.gates_first = True
+    fake.c.failed_gates = lambda: ["block0000.json"]
+    assert fake.c.next_wave() is None
+    fake.c.failed_gates = lambda: []
+    assert fake.c.next_wave()[0] == "pandora_reco"
+
+
+def test_silent_slurm_is_counted_and_ends_the_driver(fake, monkeypatch):
+    n = []
+    al = argparse.Namespace(jobs=lambda: n.append(1), want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    with pytest.raises(OSError):
+        rv.run(fake.c, al, fake.log, poll_s=0)
+    assert len(n) == rv.MAX_ERRORS and fake.started == []
