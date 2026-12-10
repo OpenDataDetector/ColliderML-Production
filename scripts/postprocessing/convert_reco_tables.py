@@ -79,7 +79,7 @@ import yaml  # noqa: E402
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from convert_calo_digi import convert_table as calo_cells_table  # noqa: E402
 from convert_pfos import convert_tables as pfo_and_cluster_tables  # noqa: E402
-from utils.jagged import ROW_GROUP_EVENTS, keep_freed_memory, open_tree  # noqa: E402
+from utils.jagged import keep_freed_memory, open_tree, write_run_table  # noqa: E402
 
 ALL_OBJECTS = ("calo_cells", "calo_clusters", "pfos")
 DEFAULT_RECO_INPUT = "reco_edm4hep.root"
@@ -252,7 +252,7 @@ def _convert_sources(srcs: list[Path], sim_file: Path, max_events: int, run_dir:
             # while another event is missing (Codex audit 2026-10-01, finding 1).
             dup = np.unique(ev[np.r_[False, np.diff(ev) == 0]])[:5].tolist()
             raise RuntimeError(f"{obj}: duplicate event_id across reco sources (first {dup})")
-        pq.write_table(table, tmp, row_group_size=ROW_GROUP_EVENTS)
+        write_run_table(table, tmp)
         written[obj] = (_finalise(out_dir, tmp, obj, table.num_rows), table.num_rows)
     return written
 
