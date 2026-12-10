@@ -2330,6 +2330,12 @@ def _ext_live(marker: Path, states=("",)) -> bool:
         return True
 
 
+def _write_marker(marker: Path, state: str) -> None:
+    tmp = marker.with_suffix(".tmp")        # one rename: no reader sees an empty marker of a failed block
+    tmp.write_text(state)
+    os.replace(tmp, marker)
+
+
 def ext_stopped(cr: dict) -> list[str]:
     """Block reports that fail, and block checks that did not finish (block<k>.incomplete). The first check of a
     block stops nothing while it runs (_ext_live), as before it started."""
@@ -2403,7 +2409,7 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
         if (v / rp.FREEZE).exists() or (marker.exists() and _ext_live(marker, ("", "retry"))):
             print(f"extension-block {cname} {k}: the version is frozen or another check of the block runs; refused")
             return 1
-        marker.write_text("retry" if {out.name, marker.name} & set(ext_stopped(cr)) else "")
+        _write_marker(marker, "retry" if {out.name, marker.name} & set(ext_stopped(cr)) else "")
     passed = False
     try:
         with open(log, "w") as fh:
@@ -2420,7 +2426,7 @@ def extension_block_cmd(rec: dict, record_path: str, cname: str, k: int, workers
         why = extension_block_problems(rec, cname, k, None, jobs)
         passed = rc == 0 and not why
     finally:
-        marker.unlink() if passed else marker.write_text("failed")
+        marker.unlink() if passed else _write_marker(marker, "failed")
     print(f"extension-block {cname} {k}: verifier rc {rc}, report "
           f"{'bound and passing' if not why else 'NOT accepted: ' + '; '.join(why[:5])}")
     return 0 if (rc == 0 and not why) else 1
@@ -2508,7 +2514,10 @@ class _LedgerLock:
     def __enter__(self):
         import fcntl
         self.f = open(self.path, "a")
-        fcntl.flock(self.f, fcntl.LOCK_EX)
+        try:
+            fcntl.flock(self.f, fcntl.LOCK_EX)
+        except OSError as e:        # CFS on a compute node has no flock (errno 524; pilot 2026-12-10)
+            raise SystemExit(f"dispatch refused: no lock on {self.path} ({e}); run dispatch on a login node")
         return self
 
     def __exit__(self, *exc):
@@ -3263,8 +3272,7 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
     if not (v / rp.FREEZE).exists():
         probs.append(f"{v / rp.FREEZE} missing: the version must stay frozen after finalization")
     probs += verification_receipt_problems(rec, cname, man)
-    links = [p_ for p_ in [v / "parquet"] + [x for d in ("parquet", "geometry") for x in (v / d).glob("*")] + [v / "parquet" / r for r, m in man["files"].items() if m["kind"] == "produced"]
-             if p_.is_symlink()]        # a moved relative link would resolve elsewhere
+    links = [x for d in ("parquet", "geometry") for x in [v / d, *(v / d).rglob("*")] if x.is_symlink()]   # a moved relative link would resolve elsewhere
     if links:
         probs.append(f"{len(links)} produced path(s) are symlinks, e.g. {links[0]}: publication moves real files only")
     if not probs:
@@ -3675,6 +3683,8 @@ def main(argv=None) -> int:
                       f"{block_nh:.1f} > cap {rep_['cap']}")
                 return 1
             sealed.parent.mkdir(parents=True, exist_ok=True)
+            slurm = sealed.parent.with_name("slurm")     # not the working directory: a file in the checkout makes it
+            slurm.mkdir(exist_ok=True)                   # dirty and every job would refuse it (pilot 2026-12-10)
             if not sealed.exists():
                 sealed.write_text(raw)
                 os.chmod(sealed, 0o440)
@@ -3685,7 +3695,7 @@ def main(argv=None) -> int:
             else:
                 body = f"bash {REPO}/scripts/cli/run_blocks_multinode.sh {cr['stages'][a.stage]['config']} --units {sealed} {a.per_wave}"
             cmd = ["sbatch", "-A", a.account, "-C", "cpu", "-q", a.qos, "-N", str(a.nodes), "-t", a.time,
-                   "-J", f"v23-{a.campaign}-{a.stage}", "--wrap",
+                   "-J", f"v23-{a.campaign}-{a.stage}", "-o", f"{slurm}/%x_%j.out", "--wrap",
                    f"export COLLIDERML_APPROVED_SHA={rec['approved_sha']} COLLIDERML_UNITS_SHA256={digest} "
                    f"COLLIDERML_LAUNCH_RECORD={recp} COLLIDERML_CAMPAIGN={a.campaign} "
                    f"{DIGEST_ENV}={rec['digest']} {AUTH_SHA_ENV}={rec.get('authorization_sha256') or ''}; "

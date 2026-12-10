@@ -84,6 +84,8 @@ def test_v23_h1_dispatch_passes_the_digest_and_the_authorization_sha_to_the_work
     assert f"COLLIDERML_LAUNCH_DIGEST={rec['digest']}" in cmd
     assert f"COLLIDERML_AUTHORIZATION_SHA256={rec['authorization_sha256']}" in cmd
     assert f"v23_control.py check {camp.record} --launch-digest {rec['digest']}" in cmd
+    out = cmd.split(" -o ")[1].split()[0]            # a Slurm log in the checkout makes it dirty: every job refuses it
+    assert Path(out).parent == Path(rec["budget"]["ledger"]).parent / "slurm" and Path(out).parent.is_dir()
 
 
 def test_v23_medium_first_block_stop(frozen, monkeypatch, capsys):

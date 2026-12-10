@@ -10,6 +10,9 @@ optimised variant (colliderml-reco:20261127)
 d28a94dd3bcd1c40d3a68da22899e68c415cb349a568f9ce3345135921bbd1ac  libk4GaudiPandoraPlugins.so
 786d9732ae2d12ab7ed650d5c6b9a3c2d66c689d8e0a4dd5430cf4eee58062b2  libk4DetectorPerformancePFlowPlugins.so
 
+optimised variant, colliderml-reco:20261210 (k4GaudiPandora PR #2): the same except
+f614ea3d2c26fe38ff6b9a1f572c1a9a024233486633dbf9deea233c85ac02c7  libk4GaudiPandoraPlugins.so
+
 reference variant (colliderml/reco:20261127-reference)
 f9476b41664231b4aac37f425780729d9cba3f1cf7028a05698cbc657e8a21ad  libPandoraSDK.so
 29161536e81be0664c07f630c4cfba0fdbae7f1ae71d7fc9d473bd4244689a51  libLCContent.so
