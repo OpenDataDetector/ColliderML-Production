@@ -1150,6 +1150,8 @@ def main(argv=None):
                 raise SystemExit("full_pileup truth/particles is produced (D8): the launch record must name its truth_base")
             if Path(a.contracts).resolve() != (Path(rec["verifier"]["dir"]) / "contracts").resolve():
                 raise SystemExit("--contracts is not the frozen verifier's contracts directory")
+            if Path(a.runs_root).resolve() != (Path(cr["version_dir"]) / "runs").resolve():
+                raise SystemExit("--runs-root is not the frozen version's runs/")
             want_pc = (cr.get("verify") or {}).get("particles_contract")
             if a.particles_contract != want_pc:
                 raise SystemExit(f"--particles-contract {a.particles_contract!r} is not the launch record's {want_pc!r}")

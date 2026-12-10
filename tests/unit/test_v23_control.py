@@ -581,7 +581,8 @@ def _report(rec, cr, i, shards, **meta_over):
     w = list(vc.chunk_window(i, cr["chunk_size"], cr["release_events"]))
     cdir = (Path(rec["verifier"]["dir"]) / "contracts").resolve()
     checks_ = ["chunk_view", "inventory", "event_identity", "schema", "links", "coverage", "shared_hits", "track_numeric_d6", "time_units_window"]
-    meta = {"cmd": {"chunk": i, "prefix": cr["prefix"], "particles_contract": "particles_pu200"},
+    meta = {"cmd": {"chunk": i, "prefix": cr["prefix"], "particles_contract": "particles_pu200",
+                    "runs_root": str(Path(cr["version_dir"]) / "runs")},
             "contracts_read": {"particles_pu200.json": "c" * 64}, "window": w, "launch_digest": rec["digest"],
             "verifier_sha256": rec["verifier"]["digests"], "objects": cr["objects"] + cr["carried_objects"],
             "carried": cr["carried_objects"], "contracts_dir": str(cdir),

@@ -1893,6 +1893,8 @@ def verification_report_problems(rec: dict, cr: dict, i: int, doc: dict, produce
         probs.append(f"objects {meta.get('objects')} are not the frozen set")
     if sorted(meta.get("carried") or []) != sorted(cr["carried_objects"]):
         probs.append(f"carried {meta.get('carried')} are not the frozen carried objects")
+    if os.path.realpath(str(cmd.get("runs_root"))) != os.path.realpath(Path(cr["version_dir"]) / "runs"):
+        probs.append(f"runs root {cmd.get('runs_root')} is not the frozen version's runs/")
     cdir = (Path(rec["verifier"]["dir"]) / "contracts").resolve()
     if meta.get("contracts_dir") != str(cdir):
         probs.append(f"contracts dir {meta.get('contracts_dir')} is not the frozen verifier's {cdir}")
@@ -2229,6 +2231,12 @@ def extension_block_problems(rec: dict, cname: str, k: int, got: dict | None = N
                                                           for s_ in ("digitization", "pandora_reco", "reco_tables")]
                 for x in audit_unit(rec, cr, s_, u, jobs, audit_cache)]
         why += upstream_problems(rec, cr, "package_parquet", i, jobs, audit_cache)
+        for r in _contributing_runs(cr, i):         # Pandora's outputs in place too (upstream covers the others)
+            pr = unit_state(rec, cr, "pandora_reco", r, jobs).get("rec") or {}
+            why += [x for e in pr.get("outputs") or [] for x in [_current(e, Path(cr["version_dir"]) / "runs" / str(r))] if x]
+        for path, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():   # the shards on disk
+            if not os.path.isfile(path) or os.path.getsize(path) != m.get("size"):
+                why.append(f"{Path(path).name} missing or changed since packaging")
         if not ok or why:
             nover.append(f"chunk {i}: {why[0] if why else ''}")
         for path, m in ((st["rec"].get("container_record") or {}).get("outputs") or {}).items():
@@ -2315,7 +2323,8 @@ def ext_stopped(cr: dict) -> list[str]:
     failed = [f.name for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].incomplete"))]
     for f in sorted(vd.glob("block[0-9][0-9][0-9][0-9].json")):
         try:
-            if json.loads(f.read_text()).get("all_pass") is not True:
+            d = json.loads(f.read_text())
+            if d.get("all_pass") is not True or result_invariant_problems(d):
                 failed.append(f.name)
         except (OSError, ValueError):
             failed.append(f.name)
@@ -2491,8 +2500,8 @@ def _published_dir(cr: dict, root: str) -> Path:
 def publication_root_problems(rec: dict, *paths) -> list[str]:
     """Only a production record publishes, writes a manifest or rolls back under a production root."""
     hit = [str(p_) for p_ in paths if p_ and under_production_root(p_)]
-    if hit and rec.get("mode") != "production":
-        return [f"{hit[0]} lies under a production root, the launch record is mode {rec.get('mode')!r}: refused"]
+    if hit and (rec.get("mode") != "production" or not is_production_record(rec) or production_record_problems(rec)):
+        return [f"{hit[0]} lies under a production root and the launch record is not a valid production record: refused"]
     return []
 
 
@@ -3033,7 +3042,8 @@ def rehash_problems(rec: dict, cname: str, path: Path, got: dict | None = None) 
         probs.append("the re-hash found files that differ from the launch record")
     if doc.get("n_files") != len(want) or doc.get("expected_sha256") != hashlib.sha256(canonical(want)).hexdigest():
         probs.append("the re-hash covered another file set than the launch record's")
-    changed = [f for f in want if _stat3(f) != (doc.get("stat") or {}).get(f)]
+    st = doc.get("stat") if isinstance(doc.get("stat"), dict) else {}
+    changed = sorted(set(st) ^ set(want)) + [f for f in want if _stat3(f) is None or _stat3(f) != st.get(f)]
     if changed:                         # the files re-hashed are still those files, read-only
         probs.append(f"{len(changed)} file(s) changed, replaced or made writable since the re-hash, e.g. {changed[0]}")
     return probs
@@ -3157,6 +3167,12 @@ def verification_receipt_problems(rec: dict, cname: str, man: dict) -> list[str]
         if k == "extension_blocks":
             continue
         f = vd / (names[k] if k in names else f"chunk{k}.json")
+        if k == "input_rehash":                # the receipt as inventory saw it, and the files still as it says
+            got = {}
+            probs += [f"re-hash: {x}" for x in rehash_problems(rec, cname, f, got)]
+            if got.get("sha256") != h:
+                probs.append(f"verification evidence {f.name} changed since the inventory (sha256)")
+            continue
         if k == "release_reductions":          # one read: the summaries checked below are those of these bytes
             try:
                 doc, now = json_once(f)
@@ -3201,7 +3217,7 @@ def release_publish(rec, cname, manifest, published_root, min_free_inodes, jobs_
     probs = release_preflight(rec, cname, published_root, min_free_inodes)
     if man.get("digest") != _manifest_digest(man):
         probs.append("manifest digest does not match its content")
-    if is_production_record(rec) and man.get("digest") != manifest_digest:
+    if (is_production_record(rec) or under_production_root(published_root)) and man.get("digest") != manifest_digest:
         probs.append("a production publication needs --manifest-digest, the digest the inventory printed")
     if man.get("launch_record_digest") != rec["digest"] or man.get("campaign") != cname:
         probs.append(f"manifest is for {man.get('campaign')} / launch {str(man.get('launch_record_digest'))[:12]}")

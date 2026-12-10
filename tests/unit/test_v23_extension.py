@@ -340,7 +340,7 @@ class _Bound:
             for o in vc.EXT_OBJECTS + ("truth_tracks",):
                 f = self.root / "parquet" / ext.vlib.GROUP[o] / o / ext.vlib.shard_name(se.PREFIX, o, a, b)
                 if f.exists():
-                    outs[str(f)] = {"sha256": vc.sha256_file(f)}
+                    outs[str(f)] = {"sha256": vc.sha256_file(f), "size": f.stat().st_size}
             return {"state": "accepted", "rec": {"container_record": {"outputs": outs}}}
         monkeypatch.setattr(vc, "unit_state", unit_state)
         monkeypatch.setattr(vc, "verification_current", lambda rec, cr, i, jobs=None: (i in self.verified, [] if i in self.verified else ["no report"]))

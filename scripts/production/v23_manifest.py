@@ -50,13 +50,14 @@ def hash_one(path: str) -> dict:
         h = hashlib.sha256()
         n = 0
         with open(path, "rb") as f:
+            fd_ino = os.fstat(f.fileno()).st_ino        # the file whose bytes are read
             for b in iter(lambda: f.read(BLOCK), b""):
                 h.update(b)
                 n += len(b)
         after = stat_entry(path)
     except OSError as e:
         return {"path": path, "error": repr(e)}
-    if n != before["size"] or any(before[k] != after[k] for k in ("size", "mtime_ns")):
+    if n != before["size"] or fd_ino != after["inode"] or any(before[k] != after[k] for k in ("size", "mtime_ns", "inode")):
         return {"path": path, "error": "changed while it was hashed"}
     return {"path": path, **after, "sha256": h.hexdigest()}
 

@@ -70,12 +70,12 @@ def test_v23_h8_contract_is_a_bare_name_and_the_bytes_read_are_recorded(verifier
     r = checks.schema(tmp_path / "cand", ["particles"], VERIFY / "contracts", {"particles": "particles_pu0"})
     want = hashlib.sha256((VERIFY / "contracts" / "particles_pu0.json").read_bytes()).hexdigest()
     assert r.info["contracts_read"] == {"particles_pu0.json": want}
-    base = ["chunk", "--release-root", str(tmp_path), "--prefix", "p", "--runs-root", str(tmp_path), "--objects", "tracks",
+    base = ["chunk", "--release-root", str(tmp_path), "--prefix", "p", "--runs-root", str(tmp_path / "runs"), "--objects", "tracks",
             "--out", str(tmp_path / "o.json"), "--chunk", "0", "--chunk-size", "1", "--release-events", "1",
             "--run-size", "1", "--carried", ""]
     with pytest.raises(SystemExit, match="bare contract name"):
         cv.main(base + ["--launch-digest", "d", "--particles-contract", str(evil.with_suffix(""))])
-    rec = {"campaigns": {"c": {"objects": ["tracks"], "carried_objects": [], "prefix": "p", "chunk_size": 1,
+    rec = {"campaigns": {"c": {"version_dir": str(tmp_path), "objects": ["tracks"], "carried_objects": [], "prefix": "p", "chunk_size": 1,
                                "release_events": 1, "run_size": 1, "carried": {},
                                "verify": {"particles_contract": "particles_pu0"}}},
            "verifier": {"dir": str(VERIFY)}}

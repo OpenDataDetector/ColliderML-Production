@@ -260,6 +260,8 @@ def _convert_sources(srcs: list[Path], sim_file: Path, max_events: int, run_dir:
 
 def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path, int]]:
     max_events = int(args.events) if args.events is not None else -1
+    if getattr(args, "truth_tables", None) and (args.sim_input_file or max_events >= 0):   # before anything is written
+        raise ValueError("truth_tables needs the run's own Geant4 file and every event (no --sim-input-file, no cap)")
     sim_file = Path(args.sim_input_file) if args.sim_input_file else run_dir / args.sim_input_name
     if not sim_file.exists():
         raise FileNotFoundError(f"ddsim file {sim_file} not found; needed to map reco entries to event_id")
@@ -302,8 +304,6 @@ def convert_run(run_dir: Path, args: argparse.Namespace) -> dict[str, tuple[Path
                 raise RuntimeError(f"{obj}: event_ids are not exactly 0..{native - 1}")
     truth = getattr(args, "truth_tables", None)
     if truth:
-        if args.sim_input_file or max_events >= 0:     # truth is read from <run>/<sim_input_name>, every event
-            raise ValueError("truth_tables needs the run's own Geant4 file and every event (no --sim-input-file, no cap)")
         written.update(truth_tables(run_dir, args, truth, n_events))
     return written
 
