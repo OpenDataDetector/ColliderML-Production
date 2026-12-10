@@ -18,7 +18,7 @@
 # authorization, refuses the rehearsal-only keys (unit_ranges, require_protected_parents false, accepted_shas,
 # require_tracking_bound false, require_tracking_release not true), and resolves relative paths against the
 # repository root.
-decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); 2026-12-06: PU0 extension to all 1,000 runs with block acceptance (decisions 4a, 6, 11a); production after sign-off"
+decision: "Daniel 2026-11-27: D1-D6 accepted (signed amendments, PRODUCTION_PLAN_v3 section 3), E1-E7 built, optimised Pandora image; 2026-11-28: D7, D8; 2026-11-29: per-campaign seed settings (PU0 sigmaScattering 7.5, PU200 5; PU200 P5 rule no significant loss) and the calorimeter reset switch (PRODUCTION_PLAN_v5); 2026-12-06: PU0 extension to all 1,000 runs with block acceptance (decisions 4a, 6, 11a); 2026-12-10: calorimeter time window on every contribution (reco:20261210)"
 approved_sha: FILL_AT_SIGN_OFF   # not used with --authorization (the authorization file names the commit)
 approved_ref: origin/release/v23
 approved_remote: https://github.com/OpenDataDetector/ColliderML-Production
@@ -33,7 +33,7 @@ rates_node_hours_per_unit:     # node-hours per unit, packed rehearsal (PRODUCTI
 required_image_ids:            # freeze refuses an image tag that resolves to another id
   ghcr.io/opendatadetector/sw:pr-9: e11755838b16fd67942bf25757532cf039c452041e5920d4c5e3751489f20040
   localhost/colliderml/reco:20261106: 19738fc52f1e0b5412c65cb98358275ba3e3cdc04fafe4e3220f3639a0b9148c
-  ghcr.io/opendatadetector/colliderml-reco:20261127: a61ba905a0c43f48418f0375b3bf50698338cf5356504629819c4b2c85f81e78
+  ghcr.io/opendatadetector/colliderml-reco:20261210: ed03415bd9b47502d62daa2df07c3e86c0511de5180f689382ed9e86736ab671
 # Policy flags are literal true / false (0, null or "false" are refused).
 require_tracking_bound: true   # release inventory and the finalizer need the P5 result over the frozen sample
 require_tracking_release: true # r8: ... and the full-release P5 check (chunk_verify.py tracking-release, every released run)
@@ -74,14 +74,14 @@ frozen_tracking_sample:        # P5 run lists (verify/chunk_verify.py FROZEN_TRA
   full_pileup: [0, 50, 100, 150, 200, 250, 300, 350, 400, 450, 500, 550, 600, 650, 700, 750, 800, 850, 900, 950,
                 1000, 1050, 1100, 1150, 1200, 1250, 1300, 1350, 1400, 1450, 1500, 1550, 1562]
   hard_scatter: [0, 1, 2, 3, 4, 5, 6, 7]
-approved_resources:            # sha256 of the Pandora settings and photon likelihood (same in reco:20261106 and reco:20261127)
+approved_resources:            # sha256 of the Pandora settings and photon likelihood (same in every reco image)
   pandora_settings: 87c1f0ae82069b4233e0e1be66f1b4eac1491e307679cfdd65871b9a5ae46a2f
   photon_likelihood: 40114152283839ddd8156c47b3c04fdfcd84cbe1e500b48e5f3da33b423e3cbc
-registry_digests:              # reco pushed 2026-11-27 (testbed/public_release_2026-11-27/reco_image/PUBLISH.md),
+registry_digests:              # reco: image/colliderml-reco/ at k4GaudiPandora PR #2, pushed 2026-12-10;
                                # sim: x86_64 image built by the sw CI from OpenDataDetector/sw PR 9, the pilot's sw:pr-8 plus
                                # the EDM4hep covariance order fix and the vertex-track link writer (testbed/v23_plan/r10/swimage)
   ghcr.io/opendatadetector/sw:pr-9: "sha256:d91907fa137af5321ea2d5cacd16e3dd13b6464f07b403cc24af4ec5b4dc0b1b"
-  ghcr.io/opendatadetector/colliderml-reco:20261127: "sha256:8ff91c13f21353ff04ee6924427a61dd3df523afa06b652072f7420efea24dd9"
+  ghcr.io/opendatadetector/colliderml-reco:20261210: "sha256:51d8f5a341b28131bcc17ffc5567c6fdd77b2b56b89999cb0237049f1293bf9d"
 campaigns:
   full_pileup:
     configs:

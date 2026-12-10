@@ -1,5 +1,5 @@
 """r9 H1: a replacement launch record with a recomputed digest is refused: the digest printed by freeze is an
-independent pin (--launch-digest / COLLIDERML_LAUNCH_DIGEST) that dispatch passes on to every worker; a production
+independent pin (--launch-digest / COLLIDERML_LAUNCH_DIGEST) that run_v23.py passes on to every worker; a production
 record is compared with its content rules and its tracked spec; the record file is read-only."""
 import json
 import os
@@ -67,23 +67,6 @@ def test_v23_h1_the_record_file_is_read_only_and_the_authorization_sha_is_passed
     monkeypatch.setenv(vc.AUTH_SHA_ENV, "0" * 64)
     with pytest.raises(SystemExit, match="authorization sha256"):
         vc.load_record(camp.record, rec["digest"])
-
-
-def test_v23_h1_dispatch_passes_the_digest_and_the_authorization_sha_to_the_workers(frozen, monkeypatch, capsys):
-    camp, rec = frozen
-    monkeypatch.setattr(vc, "check", lambda *a, **k: [])
-    monkeypatch.setattr(vc, "unit_dispatch_problems", lambda *a, **k: [])
-    monkeypatch.setattr(vc, "budget", lambda *a, **k: (True, {}))
-    units = camp.outside / "units.txt"
-    units.write_text("0\n")
-    args = ["dispatch", str(camp.record), "--campaign", CAMP, "--stage", "digitization", "--units", str(units),
-            "--nodes", "1", "--time", "00:10:00", "--per-wave", "1"]
-    assert vc.main(args) == 1 and "needs its pinned digest" in capsys.readouterr().out
-    assert vc.main(args + ["--launch-digest", rec["digest"]]) == 0
-    cmd = capsys.readouterr().out
-    assert f"COLLIDERML_LAUNCH_DIGEST={rec['digest']}" in cmd
-    assert f"COLLIDERML_AUTHORIZATION_SHA256={rec['authorization_sha256']}" in cmd
-    assert f"v23_control.py check {camp.record} --launch-digest {rec['digest']}" in cmd
 
 
 def test_v23_medium_first_block_stop(frozen, monkeypatch, capsys):

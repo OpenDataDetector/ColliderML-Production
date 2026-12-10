@@ -404,7 +404,7 @@ def test_f_frozen_archive_is_what_the_driver_loads():
     assert vc.driver_tarball(raw, "pandora_reco") == "/img/reco.tar"
 
 
-def test_f_plan_never_lists_a_unit_dispatch_refuses(mini):
+def test_f_plan_never_lists_a_unit_dispatch_refuses(mini, monkeypatch):
     rec, cr, v = mini
     p0 = v / "runs" / "0" / "provenance"
     _rec_file(p0, "digitization", 1, status="incomplete", return_code=4)
@@ -416,6 +416,10 @@ def test_f_plan_never_lists_a_unit_dispatch_refuses(mini):
     _rec_file(p1, "digitization", 2, status="interrupted", return_code=137)
     assert vc.unit_state(rec, cr, "digitization", 1, set())["state"] == "replacement_incomplete"
     assert any("replacement_incomplete" in x for x in vc.unit_dispatch_problems(rec, cr, "digitization", 1, set(), {}))
+    monkeypatch.setenv("COLLIDERML_REPLACE_ACCEPTED", "1")          # the operator names the unit to replace
+    assert not any("not a unit to dispatch" in x for x in vc.unit_dispatch_problems(rec, cr, "digitization", 1, set(), {}))
+    monkeypatch.setenv("COLLIDERML_REPLACE_ACCEPTED", "0")
+    assert any("not a unit to dispatch" in x for x in vc.unit_dispatch_problems(rec, cr, "digitization", 1, set(), {}))
 
 
 def test_f_provenance_required_refuses_before_any_write(tmp_path):
@@ -1115,19 +1119,12 @@ def test_r8_c4_freeze_without_authorization_refuses_the_production_spec(tmp_path
     assert vc.read_authorization(str(a), sha)[2]
 
 
-def test_r8_c4_dispatch_refuses_a_rehearsal_record_for_a_production_root(mini, tmp_path, monkeypatch, capsys):
+def test_r8_c4_a_rehearsal_record_is_refused_for_a_production_root(mini, tmp_path, monkeypatch):
     rec, cr, v = mini
     monkeypatch.setattr(vc.rp, "PRODUCTION_ROOTS", (str(tmp_path),))
-    monkeypatch.setattr(vc, "check", lambda *a, **k: [])
-    monkeypatch.setattr(vc, "unit_dispatch_problems", lambda *a, **k: [])
     rec.update({"schema": vc.SCHEMA, "mode": "rehearsal", "budget": {"ledger": str(tmp_path / "ledger.jsonl")}})
     rec["digest"] = vc.record_digest(rec)
-    rf = tmp_path / "rec.json"; rf.write_text(json.dumps(rec))
-    units = tmp_path / "u.txt"; units.write_text("0\n")
-    args = ["dispatch", str(rf), "--campaign", "full_pileup", "--stage", "digitization", "--units", str(units),
-            "--nodes", "1", "--time", "00:10:00", "--per-wave", "1"]
-    assert vc.main(args) == 1
-    assert "production staging root needs a production freeze" in capsys.readouterr().out
+    assert any("production staging root needs a production freeze" in x for x in vc.production_record_problems(rec))
 
 
 def test_r8_c5_authorization_binds_the_verifier_digests(tmp_path):

@@ -27,8 +27,8 @@ is distributed under GPL-3.0 terms.
 ## Quick start
 
 ```bash
-IMAGE=ghcr.io/opendatadetector/colliderml-reco:20261127
-# After a local build (see Building): IMAGE=colliderml/reco:20261127
+IMAGE=ghcr.io/opendatadetector/colliderml-reco:20261210
+# After a local build (see Building): IMAGE=colliderml/reco:20261210
 
 # 1. Check the image on your machine: simulates 5 photons and reconstructs them (about a minute).
 docker run --rm $IMAGE colliderml-reco selftest
@@ -112,8 +112,8 @@ The input collections plus:
 ## Building
 
 ```bash
-./build.sh 20261127                      # podman; CONTAINER_ENGINE=docker for docker
-                                         # result: colliderml/reco:20261127
+./build.sh 20261210                      # podman; CONTAINER_ENGINE=docker for docker
+                                         # result: colliderml/reco:20261210
 ```
 
 The build needs network access (base image from ghcr.io, sources from github.com and
@@ -132,7 +132,7 @@ for one AMD EPYC 7763 core:
 
 | Variant | Sources | Compiler target | PU200 ttbar event |
 |---|---|---|---|
-| `optimised` (default) | `*_OPT_COMMIT` in `sources.env`: the tag `colliderml-reco-20261127` of the three forks | x86-64-v3 | 22 s (one process), 37 s (64 processes on the node) |
+| `optimised` (default) | `*_OPT_COMMIT` in `sources.env`: the tag `colliderml-reco-20261127` of the three forks, with the time window change of k4GaudiPandora PR #2 on top | x86-64-v3 | 22 s (one process), 37 s (64 processes on the node) |
 | `reference` | pinned commits + `*_reference` patches: the sources of the image that produced the ColliderML v23 pilot | generic x86-64 | about 18 minutes (28 processes on the node) |
 
 ```bash
@@ -155,10 +155,14 @@ calorimeter hit, with all stored fields and relations, at zero tolerance
 Both variants reproduce the earlier output in every event we ran. The `reference` column was
 measured on a build made before the gap correction was switched off; with the switch off, the
 reference variant gave equal output on the two PU200 events we ran. The `optimised` column is
-the published image (`ghcr.io/opendatadetector/colliderml-reco:20261127`), which runs with
+the image `ghcr.io/opendatadetector/colliderml-reco:20261127`, which runs with
 the ECAL gap correction off while `reco:20261106` ran with it on. `validation/RESULTS.md` has
 the event sets, the timing, and the history of an earlier optimised build that differed in six
 events.
+
+Image `20261210` differs from `20261127` in one library, `libk4GaudiPandoraPlugins.so`: the simple timing cut of
+`DDCaloDigi` tests every contribution (`SimpleTimingCutAllContributions`, on by default). With the property off, the
+digitiser and Pandora output equals `20261127` on 1,280 ttbar events without pileup and 64 at pileup 200.
 
 ## Known limitations
 
