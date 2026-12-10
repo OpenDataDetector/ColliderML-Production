@@ -66,6 +66,14 @@ def ranges(begin: np.ndarray, end: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return np.repeat(begin.astype(np.int64) - first, counts) + np.arange(int(counts.sum())), counts
 
 
+def check_in_event(what: str, sizes: np.ndarray, begin: np.ndarray, end: np.ndarray | None = None) -> None:
+    """Raise unless every index (or range [begin, end)) lies inside a collection of its own event with `sizes` entries.
+    The arrays of all events of a chunk are joined, so an index past its event would read the next event."""
+    stop = begin.astype(np.int64) + 1 if end is None else end
+    if np.any(begin < 0) or np.any(stop < begin) or np.any(stop > sizes):
+        raise RuntimeError(f"{what}: an index points outside its event")
+
+
 def lists(values: np.ndarray, offsets: np.ndarray, value_type: pa.DataType) -> pa.ListArray:
     return pa.ListArray.from_arrays(pa.array(offsets.astype(np.int32)), pa.array(values, type=value_type))
 

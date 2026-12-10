@@ -28,7 +28,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from utils.jagged import ROW_GROUP_EVENTS, flat, lists, nested_lists, offsets_of, open_tree, ranges
+from utils.jagged import check_in_event, ROW_GROUP_EVENTS, flat, lists, nested_lists, offsets_of, open_tree, ranges
 from utils.parquet_schemas import PFOS_PARQUET_TYPES, CALO_CLUSTERS_PARQUET_TYPES
 
 logger = logging.getLogger(__name__)
@@ -76,8 +76,7 @@ def process_chunk(tree, entry_start, entry_stop, coll_ids_cache):
     """(pfos columns, calo_clusters columns) without event_id, one row per event."""
     arrays = tree.arrays(branches(), entry_start=entry_start, entry_stop=entry_stop)
     n_events = entry_stop - entry_start
-    if not coll_ids_cache:
-        coll_ids_cache.update(resolve_collection_ids(arrays))
+    coll_ids_cache.update(resolve_collection_ids(arrays))     # a collection can be empty in all earlier chunks
     get = lambda coll, name: flat(arrays[f"{coll}/{coll}.{name}"])
 
     def related(coll, name, off):
@@ -85,7 +84,9 @@ def process_chunk(tree, entry_start, entry_stop, coll_ids_cache):
         branch, offsets per entry). begin and end count from the start of the event."""
         rel_off = flat(arrays[f"_{coll}_{name}/_{coll}_{name}.index"])[1]
         event = np.repeat(np.arange(n_events), np.diff(off))
-        idx, counts = ranges(rel_off[event] + get(coll, f"{name}_begin")[0], rel_off[event] + get(coll, f"{name}_end")[0])
+        begin, end = get(coll, f"{name}_begin")[0], get(coll, f"{name}_end")[0]
+        check_in_event(f"{coll}.{name}", np.diff(rel_off)[event], begin, end)
+        idx, counts = ranges(rel_off[event] + begin, rel_off[event] + end)
         return idx, offsets_of(counts), rel_off
 
     # ---- clusters
@@ -98,6 +99,7 @@ def process_chunk(tree, entry_start, entry_stop, coll_ids_cache):
     for cid, digi in coll_ids_cache.items():
         ids, off = get(digi, "cellID")
         sel = hit_cid == cid
+        check_in_event(f"{CLU}.hits in {digi}", np.diff(off)[hit_event[sel]], hit_idx[sel])
         cell_of_hit[sel] = ids.astype(np.uint64)[off[hit_event[sel]] + hit_idx[sel]]
     count_up = lambda off: np.arange(off[-1]) - np.repeat(off[:-1], np.diff(off))
     f32 = lambda coll, name, off: lists(get(coll, name)[0].astype(np.float32), off, pa.float32())

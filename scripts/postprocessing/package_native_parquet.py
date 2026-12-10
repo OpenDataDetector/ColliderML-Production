@@ -611,7 +611,7 @@ def _read_run_table(run_dir: Path, obj: str, window: tuple[int, int] | None = No
 def _events(table: pa.Table, start: int, stop: int) -> pa.Table:
     """The rows of run-local events [start, stop), in their order."""
     ev = table.column("event_id")
-    if len(ev) and pc.min(ev).as_py() >= start and pc.max(ev).as_py() < stop:
+    if len(ev) and not ev.null_count and pc.min(ev).as_py() >= start and pc.max(ev).as_py() < stop:
         return table
     return table.filter(pc.and_(pc.greater_equal(ev, start), pc.less(ev, stop)))
 

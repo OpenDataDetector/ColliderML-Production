@@ -69,6 +69,16 @@ def _count_entries(path):
         return n
 
 
+def _event_numbers(path):
+    """EventHeader.eventNumber of every entry of a podio ROOT file. Unbuffered: see postprocessing/utils/jagged.py."""
+    import uproot
+    with open(path, "rb", buffering=0) as f, uproot.open(f) as root:
+        per_entry = root["events"]["EventHeader/EventHeader.eventNumber"].array(library="np")
+        if any(len(e) != 1 for e in per_entry):
+            raise RuntimeError(f"{path}: an entry without exactly one EventHeader")
+        return [int(e[0]) for e in per_entry]
+
+
 def _remove_stale_outputs(output_dir, keep, n_parts, logger):
     """reco_tables prefers reco_parts/ over reco_edm4hep.root, so after a successful run remove
     the other output form and any slice files beyond this run's slice count; otherwise an older
@@ -193,8 +203,10 @@ def run_pandora_reco(input_file, output_dir, config, logger):
                        "(correct physics, but ~5.7x slower at mu=200 than the pinned stack)")
 
     n_input = _count_entries(input_file)
-    if tracks_file and _count_entries(tracks_file) != n_input:
-        raise RuntimeError(f"{tracks_file} and {input_file} hold different numbers of events")
+    if tracks_file:
+        here, there = _event_numbers(input_file), _event_numbers(tracks_file)
+        if len(set(here)) != len(here) or sorted(here) != sorted(there):
+            raise RuntimeError(f"{tracks_file} and {input_file} do not hold the same events, each once")
     n_events = n_input if not events or int(events) < 0 else min(int(events), n_input)
     n_proc = max(1, min(int(getattr(config, "processes", 1) or 1), n_events))
     bounds = [round(i * n_events / n_proc) for i in range(n_proc + 1)]

@@ -25,7 +25,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from utils.jagged import ROW_GROUP_EVENTS, flat, lists, nested_lists, offsets_of, open_tree, ranges
+from utils.jagged import check_in_event, ROW_GROUP_EVENTS, flat, lists, nested_lists, offsets_of, open_tree, ranges
 from utils.detector_enums import CALO_DETECTOR_CODES
 from utils.parquet_schemas import CALO_CELLS_PARQUET_TYPES
 
@@ -116,13 +116,17 @@ def cells_of(digi_arrays, sim_arrays, n_events: int) -> dict[str, pa.Array]:
         end, _ = flat(sim_arrays[f"{sim}/{sim}.contributions_end"])
         c_en, c_off = flat(sim_arrays[f"{sim}Contributions/{sim}Contributions.energy"])
         c_pid, _ = flat(sim_arrays[f"_{sim}Contributions_particle/_{sim}Contributions_particle.index"])
-        if len(l_to) and not (np.all(l_to >= 0) and np.all(l_to < np.diff(sim_off)[l_event])):
-            raise RuntimeError(f"{link}: a link points outside {sim} of its event")
+        has = l_to >= 0
+        l_event, l_from, l_to = l_event[has], l_from[has], l_to[has]
+        check_in_event(f"{link} from {digi}", np.diff(digi_off)[l_event], l_from)
+        check_in_event(f"{link} to {sim}", np.diff(sim_off)[l_event], l_to)
         sim_for_digi = np.full(n_cells, -1, dtype=np.int64)
         sim_for_digi[digi_off[l_event] + l_from] = sim_off[l_event] + l_to
         linked = sim_for_digi >= 0
         first = np.zeros(n_cells, dtype=np.int64)
         last = np.zeros(n_cells, dtype=np.int64)
+        check_in_event(f"{sim}.contributions", np.diff(c_off)[event[linked]],
+                       begin[sim_for_digi[linked]], end[sim_for_digi[linked]])
         first[linked] = c_off[event[linked]] + begin[sim_for_digi[linked]]
         last[linked] = c_off[event[linked]] + end[sim_for_digi[linked]]
         idx, counts = ranges(first, last)
