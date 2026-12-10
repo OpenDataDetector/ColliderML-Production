@@ -67,9 +67,14 @@ import sys
 import traceback
 from pathlib import Path
 
-import numpy as np
-import pyarrow.parquet as pq
-import yaml
+# numpy asks the kernel for huge pages (MADV_HUGEPAGE) for every array above 4 MiB. With a full page cache the kernel then
+# compacts memory while the process waits: 162 to 171 s of system time per run of 1,024 events instead of 17 s
+# (Geant5, docs/benchmarks/tables_waiting.md). numpy reads this variable when it is imported.
+os.environ.setdefault("NUMPY_MADVISE_HUGEPAGE", "0")
+
+import numpy as np  # noqa: E402
+import pyarrow.parquet as pq  # noqa: E402
+import yaml  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from convert_calo_digi import convert_table as calo_cells_table  # noqa: E402
