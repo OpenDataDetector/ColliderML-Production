@@ -308,6 +308,54 @@ def test_retry_gates_runs_nothing_else_until_they_pass(fake):
     assert fake.c.next_wave()[0] == "pandora_reco"
 
 
+@pytest.mark.parametrize("left, minutes, extra", [(2, 90, 1), (3, 90, 0), (1, 15, 0)])
+def test_a_wave_with_slow_units_shares_its_node_once(fake, monkeypatch, left, minutes, extra):
+    """The last units of every wave never finish. The node takes one more wave, never a third."""
+    fake.ok = {("digitization", u) for u in range(20)} | {("p5", 0)} | {("block", k) for k in (0, 1)}
+    fake.c.scan()
+    polls, clock = [], [0.0]
+    monkeypatch.setattr(vc, "unit_state", lambda r, cr, s, u, j: {"state": "accepted" if (s, u) in fake.ok else "running"})
+    monkeypatch.setattr(rv.time, "time", lambda: clock[0])
+
+    def popen(cmd, **k):
+        stage, us = cmd[-1]
+        fake.started.append((stage, us, cmd[cmd.index("-w") + 1]))
+        fake.ok |= {(stage, u) for u in us[:-left]}
+        return argparse.Namespace(poll=lambda: None, returncode=None)
+
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    monkeypatch.setattr(rv.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 60 * minutes / 12))
+
+    def jobs():
+        polls.append(1)
+        if len(polls) > 12:
+            raise KeyboardInterrupt
+        return {"1": ("RUNNING", 200, ["n1"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    with pytest.raises(KeyboardInterrupt):
+        rv.run(fake.c, al, fake.log, poll_s=0)
+    assert fake.started[0][0] == "pandora_reco" and len(fake.started) == 1 + extra
+
+
+def test_a_gate_never_shares_a_node(fake, monkeypatch):
+    fake.c.next_wave = lambda: ("p5", [0]) if fake.started else ("digitization", [0])
+    clock, n = [0.0], []
+    monkeypatch.setattr(vc, "unit_state", lambda r, cr, s, u, j: {"state": "running"})
+    monkeypatch.setattr(rv.time, "time", lambda: clock[0])
+    monkeypatch.setattr(rv.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 3600))
+    monkeypatch.setattr(rv.subprocess, "Popen", lambda cmd, **k: fake.started.append(cmd[-1]) or argparse.Namespace(poll=lambda: None))
+
+    def jobs():
+        n.append(1)
+        if len(n) > 4:
+            raise KeyboardInterrupt
+        return {"1": ("RUNNING", 200, ["n1"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    with pytest.raises(KeyboardInterrupt):
+        rv.run(fake.c, al, fake.log, poll_s=0)
+    assert fake.started == [("digitization", [0])]
+
+
 def test_silent_slurm_is_counted_and_ends_the_driver(fake, monkeypatch):
     n = []
     al = argparse.Namespace(jobs=lambda: n.append(1), want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))

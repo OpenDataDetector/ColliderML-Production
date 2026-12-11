@@ -38,6 +38,10 @@ WAVES = {"hard_scatter": {"digitization": (16, 45), "pandora_reco": (8, 30), "re
          "full_pileup": {"digitization": (11, 45), "pandora_reco": (1, 20), "reco_tables": (16, 30),
                          "package_parquet": (11, 25), vc.VERIFY: (14, 45), P5: (1, 30), FINAL: (1, 60)}}
 
+# minutes after which a wave with at most two units left (a slow file) shares its node with one more wave; the usual waves
+# are shorter. Memory: the largest wave used 308 GB of 500 (2026-12-10), two units of it at most 77 GB
+SLOW_AFTER = {"hard_scatter": {"digitization": 25, "pandora_reco": 18, "reco_tables": 20, "package_parquet": 12, vc.VERIFY: 16}}
+
 
 def say(*x):
     print(datetime.datetime.now().strftime("%F %T"), *x, flush=True)
@@ -70,6 +74,12 @@ class Campaign:
         if st["state"] in ("mismatch", "replacement_incomplete") or (st["state"] != "accepted" and st["n_failed"] >= 2):
             self.aside[stage, u] = f"{st['state']} {st.get('why', '')}"
         return st["state"] == "accepted"
+
+    def nearly_done(self, w: dict, jobs) -> bool:
+        """Only reads: finished() would also set units aside, which waits for the end of the wave."""
+        ok = [self.finished(w["stage"], u, jobs) if w["stage"] == vc.VERIFY else
+              vc.unit_state(self.rec, self.cr, w["stage"], u, jobs)["state"] == "accepted" for u in w["units"]]
+        return ok.count(False) <= 2
 
     def locked(self, stage: str, u: int, jobs) -> bool:
         return stage in vc.STAGES and vc.unit_state(self.rec, self.cr, stage, u, jobs)["state"] in (
@@ -401,7 +411,12 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
         if final == 0:
             say("all units accepted and the final checks pass; next: runbook, Release")
             return 0
-        used = {w["node"] for w in waves}
+        used = [w["node"] for w in waves]
+        slow = [w for w in waves if not stop and used.count(w["node"]) == 1
+                and time.time() - w["t0"] > 60 * SLOW_AFTER.get(c.cname, {}).get(w["stage"], float("inf"))]
+        live = vc.live_jobs() if slow else None
+        shared = {w["node"] for w in slow if live is not None and c.nearly_done(w, live)}
+        used = set(used) - shared
         free = [(left, j, n) for j, (state, left, nodes) in jobs.items() for n in nodes if n not in used and (j, n) not in bad]
         waiting = False
         if not stop and not c.gates_first and c.failed_gates():     # read from disk before anything starts, whatever happened before
@@ -415,7 +430,8 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
                     stop = f"nothing more can run; units that need a decision: {c.aside or 'none'}"
                 break
             stage, us = nxt
-            fit = sorted(x for x in free if x[0] >= WAVES[c.cname][stage][1])
+            fit = sorted((x for x in free if x[0] >= WAVES[c.cname][stage][1] and not (x[2] in shared and stage in (P5, BLOCK, FINAL))),
+                         key=lambda x: (x[2] in shared, x))         # an empty node first
             if not fit:
                 waiting = True
                 break
