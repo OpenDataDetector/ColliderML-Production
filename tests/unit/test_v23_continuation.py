@@ -71,7 +71,7 @@ def test_other_data_settings_images_or_site_settings_are_refused(two, monkeypatc
     assert rc == 1 and "env_setup.yaml differs" in out
     e.write_text("site: test\n")
     rec = json.loads(json.dumps(old))
-    rec["images"]["img"]["id"] = "2" * 64
+    rec["digest"], rec["images"]["img"]["id"] = "9" * 64, "2" * 64
     assert vc.continuation_problems(rec, old) == ["continues: the images differ from the earlier record"]
     monkeypatch.setattr(vc, "code_change_problems", lambda a, b: ["continues: x.py changed"])
     rc, _, out = again()
@@ -124,6 +124,36 @@ def test_attempts_count_only_with_the_commit_and_the_digest_of_one_earlier_recor
     # the earlier record itself does not admit the new one's data
     attempt(NEW, rec["digest"])
     assert vc.unit_state(old, old["campaigns"][CAMP], "pandora_reco", 0, set())["state"] == "mismatch"
+
+
+def test_a_second_checkout_changes_only_its_own_path(two, monkeypatch):
+    """The effective config of a stage names files of the checkout: the earlier data keep the earlier sha256."""
+    import shutil
+    camp, old, again = two
+    monkeypatch.setattr(vc, "_effective_config", lambda p: vc.yaml.safe_load(Path(p).read_text()) | {
+        "card": f"{vc.REPO}/card.dat", "env_setup": {}})
+    camp.record.unlink()
+    monkeypatch.setattr(rp, "git_state", lambda repo: {"sha": SHA})
+    rc, old = camp.freeze()
+    assert rc == 0
+    second = camp.repo.with_name("repo_b")
+    shutil.copytree(camp.repo, second)
+    camp.repo, camp.spec_path = second, second / "spec.yaml"
+    monkeypatch.setattr(vc, "REPO", second)
+    monkeypatch.setattr(rp, "git_state", lambda repo: {"sha": NEW})
+    rc, rec, out = again(digest=old["digest"])
+    assert rc == 0, out
+    a, b = (r["campaigns"][CAMP]["stages"]["reco_tables"] for r in (rec, old))
+    assert a["effective_config_sha256"] != b["effective_config_sha256"]
+    assert a[vc.EARLIER_CONFIG] == {old["digest"]: b["effective_config_sha256"]}
+    rd = camp.version / "runs" / "0" / "provenance"
+    rd.mkdir(exist_ok=True)
+    for sha, digest, cfg, state in ((SHA, old["digest"], b, "accepted"), (NEW, rec["digest"], a, "accepted"),
+                                    (SHA, old["digest"], a, "mismatch"), (NEW, rec["digest"], b, "mismatch")):
+        (rd / "reco_tables_attempt1.json").write_text(json.dumps(
+            {"status": "complete", "return_code": 0, "git": {"sha": sha}, "launch_digest": digest, "image_id": "1" * 64,
+             "effective_config_sha256": cfg["effective_config_sha256"], "outputs": [], "inputs": [], "problems": []}))
+        assert vc.unit_state(rec, rec["campaigns"][CAMP], "reco_tables", 0, set())["state"] == state
 
 
 def test_the_finalizer_admits_the_same_pairs(two):
