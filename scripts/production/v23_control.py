@@ -387,6 +387,9 @@ def production_record_problems(rec: dict) -> list[str]:
             probs.append(f"{k} is {rec.get(k)!r}: a production record needs it true")
     if any((rec.get("accepted_shas") or {}).values()):
         probs.append("accepted_shas: a production record admits only the approved SHA")
+    cont = rec.get("continues") or []
+    if (cont[0] if cont else None) != auth.get("continues") or not all(map(_continues_ok, cont)):
+        probs.append("continues: not the earlier record the authorization names")
     ls = rec.get("launch_spec") or {}
     if not ls.get("sha256") or ls.get("tracked") is not True:
         probs.append("launch record without a tracked, hashed launch spec")
@@ -405,6 +408,96 @@ def production_record_problems(rec: dict) -> list[str]:
             if nohash:
                 probs.append(f"{cname}: {len(nohash)} run(s) without a frozen sha256 of {SIM_INPUT} "
                              f"(freeze --input-manifest), e.g. run {nohash[0]}")
+    return probs
+
+
+# A continuation: a check or the control code was corrected during a production. The new record names the one it
+# continues ("continues" in the authorization) and admits the data made under it; every check is made again.
+CONTINUE_PATHS = ("scripts/production/verify/", "docs/", "tests/", "scripts/production/v23_control.py",
+                  "scripts/production/run_v23.py", "scripts/production/prepare_v23.py",
+                  "scripts/production/finalize_version.py")        # no code that makes data
+
+
+EARLIER_CONFIG = "earlier_effective_config_sha256"      # of a stage: {launch digest: sha256}
+
+
+def _continues_ok(c) -> bool:
+    return isinstance(c, dict) and sorted(c) == ["approved_sha", "digest", "record"] and bool(c["record"]) and \
+        bool(re.fullmatch(r"[0-9a-f]{40}", str(c["approved_sha"])) and re.fullmatch(r"[0-9a-f]{64}", str(c["digest"])))
+
+
+def continued_attempt(rec: dict, sha, digest) -> bool:
+    """Was an attempt with this commit and launch digest made under a record this one continues? Both must match."""
+    return any((c["approved_sha"], c["digest"]) == (sha, digest) for c in rec.get("continues") or [])
+
+
+def code_change_problems(old: str, new: str) -> list[str]:
+    """Why commit new may not continue a production of commit old."""
+    git = lambda *a: subprocess.run(["git", "-C", str(REPO), *a], capture_output=True, text=True)
+    if git("merge-base", "--is-ancestor", old, new).returncode:
+        return [f"continues: {old[:10]} is not an ancestor of {new[:10]}"]
+    r = git("diff", "--name-only", "--no-renames", old, new)
+    if r.returncode:
+        return [f"continues: git diff failed: {r.stderr.strip()[:200]}"]
+    return [f"continues: {f} changed since {old[:10]}; only checks, control code and documents may"
+            for f in r.stdout.splitlines() if not any(f == p or (p.endswith("/") and f.startswith(p)) for p in CONTINUE_PATHS)]
+
+
+def load_continued(c, new_sha: str, production: bool) -> tuple[dict | None, list[str]]:
+    """The record a freeze continues, and why it may not."""
+    if not _continues_ok(c):
+        return None, ["authorization: continues must be {record, digest, approved_sha}"]
+    try:
+        old = load_record(c["record"], c["digest"])
+    except (OSError, ValueError, SystemExit) as e:
+        return None, [f"continues: {e}"]
+    probs = [f"continues: {x}" for x in record_pin_problems(old, c["record"], c["digest"]) + production_record_problems(old)]
+    if is_production_record(old) is not production:
+        probs.append("continues: a production record continues a production record only")
+    if old.get("approved_sha") != c["approved_sha"]:
+        probs.append(f"continues: the record's commit is {old.get('approved_sha')}, not {c['approved_sha']}")
+    return old, probs + code_change_problems(c["approved_sha"], new_sha)
+
+
+def continuation_problems(rec: dict, old: dict) -> list[str]:
+    """The new record must define the same data: campaigns (configs, parents, objects), images and site settings. Site
+    settings name their checkout, so they are compared with its path replaced. Each stage keeps the effective config
+    sha256 of the earlier record(s) for the attempts made under them."""
+    new_repo, rel = str(REPO), str(Path(rec["verifier"]["dir"]).relative_to(REPO))
+    old_repo = str(old["verifier"]["dir"]).removesuffix(rel).rstrip("/")
+    probs = []
+    for c, cr in rec["campaigns"].items():
+        for stage, s in cr["stages"].items():
+            so = ((old["campaigns"].get(c) or {}).get("stages") or {}).get(stage) or {}
+            eff = {k: v for k, v in _effective_config(Path(s["config"])).items() if k != "env_setup"}
+            text = json.dumps(eff, sort_keys=True, default=str).replace(new_repo, old_repo)     # as rp.effective_config_sha256
+            if hashlib.sha256(text.encode()).hexdigest() != so.get("effective_config_sha256"):
+                probs.append(f"continues: {c}/{stage}: the effective config differs from the earlier record")
+            s[EARLIER_CONFIG] = {**(so.get(EARLIER_CONFIG) or {}), old["digest"]: so.get("effective_config_sha256")}
+
+    def data(r):        # the config files lie in the checkout of each record; their sha256 is compared
+        cs = json.loads(json.dumps(r["campaigns"]))
+        for cr in cs.values():
+            for s in cr["stages"].values():
+                for k in ("config", "effective_config_sha256", EARLIER_CONFIG):
+                    s.pop(k, None)
+        return cs
+    a, b = data(rec), data(old)
+    if sorted(a) != sorted(b):
+        probs.append(f"continues: campaigns {sorted(a)} are not {sorted(b)}")
+    for c in sorted(set(a) & set(b)):
+        for k in sorted(set(a[c]) | set(b[c])):
+            if a[c].get(k) != b[c].get(k):
+                probs.append(f"continues: {c}: {k} differs from the earlier record")
+    if json.loads(json.dumps(rec["images"])) != old["images"]:
+        probs.append("continues: the images differ from the earlier record")
+    f = "scripts/cli/env_setup.yaml"
+    try:
+        raw, sha = read_once(Path(old_repo) / f)
+        if sha != old["env_setup_sha256"] or (REPO / f).read_text().replace(new_repo, old_repo) != raw.decode():
+            probs.append("continues: env_setup.yaml differs from the earlier record's")
+    except (OSError, UnicodeDecodeError) as e:
+        probs.append(f"continues: env_setup.yaml of the earlier record: {e}")
     return probs
 
 
@@ -895,6 +988,12 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
     if err:
         print(f"freeze: {err}")
         return 1
+    old = None
+    if (auth or {}).get("continues"):
+        old, cprobs = load_continued(auth["continues"], state["sha"], production)
+        if cprobs:
+            print("\n".join(f"freeze: {x}" for x in cprobs))
+            return 1
     env_setup = REPO / "scripts" / "cli" / "env_setup.yaml"
     vdir_ver = str(repo_path(spec["verifier_dir"]))
     vdigests = _verifier_digests(vdir_ver)
@@ -917,6 +1016,10 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
            "approved_decision_records": {os.path.realpath(k): h for k, h in (spec.get("approved_decision_records") or {}).items()},
            "frozen_tracking_sample": spec.get("frozen_tracking_sample") or {},
            "tracking_p5_rule": spec.get("tracking_p5_rule") or {}}
+    if old:
+        rec["authorization"]["continues"] = auth["continues"]
+        rec["continues"] = [auth["continues"], *(old.get("continues") or [])]
+        rec["budget"]["earlier_ledgers"] = [old["budget"]["ledger"], *(old["budget"].get("earlier_ledgers") or [])]
     problems = []
     if production:
         problems += [f"production staging root: rehearsal-only setting {x} refused" for x in rehearsal_relaxations(spec)]
@@ -1054,6 +1157,8 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
     rec["reference_manifest"], mprobs = reference_manifest_record(rec, spec, reference_manifest, production)
     rec["input_manifest"], iprobs = apply_input_manifest(rec, input_manifest, production)
     problems += mprobs + iprobs
+    if old:
+        problems += continuation_problems(rec, old)
     actual = production_destinations(rec["campaigns"].values(), (rec.get("budget") or {}).get("ledger"), out)
     if actual and mode == "rehearsal":
         problems.append(f"destination {actual[0]} lies under a production root: a rehearsal freeze is refused")
@@ -1183,11 +1288,15 @@ def unit_state(rec: dict, cr: dict, stage: str, unit: int, jobs) -> dict:
     if rp.is_accepted(last):
         fz = cr["stages"][stage]
         bad = []
-        if (last.get("git") or {}).get("sha") not in accepted_shas(rec, stage):
-            bad.append(f"accepted on {(last.get('git') or {}).get('sha')}, not an approved SHA")
-        if _is_production_cached(rec) and last.get("launch_digest") != rec.get("digest"):
-            bad.append(f"attempt ran under launch digest {last.get('launch_digest')!r}, not this launch record")
-        if last.get("effective_config_sha256") != fz["effective_config_sha256"]:
+        sha, digest, want_cfg = (last.get("git") or {}).get("sha"), last.get("launch_digest"), fz["effective_config_sha256"]
+        if continued_attempt(rec, sha, digest):
+            want_cfg = (fz.get(EARLIER_CONFIG) or {}).get(digest)
+        else:
+            if sha not in accepted_shas(rec, stage):
+                bad.append(f"accepted on {sha}, not an approved SHA")
+            if _is_production_cached(rec) and digest != rec.get("digest"):
+                bad.append(f"attempt ran under launch digest {digest!r}, not this launch record")
+        if not want_cfg or last.get("effective_config_sha256") != want_cfg:
             bad.append("effective config differs from the frozen one")
         im = rec["images"].get(fz["container"], {})
         if last.get("image_id") != im.get("id"):
@@ -2455,9 +2564,11 @@ def _sacct(ids: list[str]) -> dict:
     return res
 
 
-def _ledger_entries(rec) -> list[dict]:
-    ledger = Path(rec["budget"]["ledger"])
-    return [json.loads(l) for l in ledger.read_text().splitlines() if l.strip()] if ledger.exists() else []
+def _ledger_entries(rec, earlier: bool = False) -> list[dict]:
+    """earlier: with the ledgers of the records this one continues (what they used counts against the same cap)."""
+    b = rec["budget"]
+    return [json.loads(l) for p in [b["ledger"], *((b.get("earlier_ledgers") or []) if earlier else [])]
+            if Path(p).exists() for l in Path(p).read_text().splitlines() if l.strip()]
 
 
 def budget(rec: dict, add_node_hours: float = 0.0, verbose: bool = True, entries=None) -> tuple[bool, dict]:
@@ -2467,7 +2578,7 @@ def budget(rec: dict, add_node_hours: float = 0.0, verbose: bool = True, entries
     per-unit rate x (1 + retry allowance), plus verification of every chunk not yet verified. Double counting of
     units of pending reservations is accepted (conservative)."""
     b = rec["budget"]
-    entries = _ledger_entries(rec) if entries is None else entries
+    entries = _ledger_entries(rec, earlier=True) if entries is None else entries
     jobs_of = {e["reservation"]: e["job_id"] for e in entries if e.get("kind") == "submitted"}
     acct = _sacct(sorted(set(jobs_of.values())))
     released = {e["reservation"] for e in entries if e.get("kind") == "released"}     # asked for and not granted
@@ -3101,7 +3212,8 @@ def release_inventory(rec, cname, out, verification_dir, decision_files, jobs_n)
         return 1
     files, sha, produced = D["files"], D["sha"], D["produced"]
     man = {"schema": "colliderml.v23.release/1", "campaign": cname, "launch_record_digest": rec["digest"],
-           "approved_sha": rec["approved_sha"], "written_utc": datetime.datetime.utcnow().isoformat() + "Z",
+           "approved_sha": rec["approved_sha"], "continues": rec.get("continues") or [],
+           "written_utc": datetime.datetime.utcnow().isoformat() + "Z",
            "release_events": cr["release_events"], "objects": cr["objects"] + cr["carried_objects"],
            "files": {str(Path(f).relative_to(v / "parquet")): {"sha256": sha[f], "size": os.path.getsize(f),
                                                                "kind": "produced" if f in produced else "carried",

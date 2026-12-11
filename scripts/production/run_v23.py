@@ -38,6 +38,10 @@ WAVES = {"hard_scatter": {"digitization": (16, 45), "pandora_reco": (8, 30), "re
          "full_pileup": {"digitization": (11, 45), "pandora_reco": (1, 20), "reco_tables": (16, 30),
                          "package_parquet": (11, 25), vc.VERIFY: (14, 45), P5: (1, 30), FINAL: (1, 60)}}
 
+# minutes after which a wave with at most two units left (a slow file) shares its node with one more wave; the usual waves
+# are shorter. Memory: the largest wave used 308 GB of 500 (2026-12-10), two units of it at most 77 GB
+SLOW_AFTER = {"hard_scatter": {"digitization": 25, "pandora_reco": 18, "reco_tables": 20, "package_parquet": 12, vc.VERIFY: 16}}
+
 
 def say(*x):
     print(datetime.datetime.now().strftime("%F %T"), *x, flush=True)
@@ -71,6 +75,12 @@ class Campaign:
             self.aside[stage, u] = f"{st['state']} {st.get('why', '')}"
         return st["state"] == "accepted"
 
+    def nearly_done(self, w: dict, jobs) -> bool:
+        """Only reads: finished() would also set units aside, which waits for the end of the wave."""
+        ok = [self.finished(w["stage"], u, jobs) if w["stage"] == vc.VERIFY else
+              vc.unit_state(self.rec, self.cr, w["stage"], u, jobs)["state"] == "accepted" for u in w["units"]]
+        return ok.count(False) <= 2
+
     def locked(self, stage: str, u: int, jobs) -> bool:
         return stage in vc.STAGES and vc.unit_state(self.rec, self.cr, stage, u, jobs)["state"] in (
             "running", "stale_lock", "lock_undecided")
@@ -102,9 +112,19 @@ class Campaign:
         flying = {s: self.flying[s] - set(ended if s == stage else ()) for s in (P5, BLOCK)}
         out = {f"{s} {u}" for s in (P5, BLOCK) for u in self.units[s] if u not in flying[s]
                and (self.gate(s, u).exists() or (s == BLOCK and self.incomplete(u).exists()))}
-        if not flying[P5] and (self.vdir / "tracking_bound.json").exists() and not self.finished(P5, 0):
+        tb = self.vdir / "tracking_bound.json"
+        if not flying[P5] and tb.exists() and not self.finished(P5, 0) and not self.earlier_pass(tb):
             out.add("p5 0")
         return sorted(out | set(vc.ext_stopped(self.cr) if self.ea else []))
+
+    def earlier_pass(self, f: Path) -> bool:
+        """A passing report of a record this one continues: made again, like a missing one."""
+        try:
+            d = json.loads(f.read_text())
+            return d.get("all_pass") is True and not vc.result_invariant_problems(d) and \
+                d["meta"]["launch_digest"] in [x["digest"] for x in self.rec.get("continues") or []]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
 
     def runs_open(self) -> set:
         if not self.done[P5]:
@@ -126,9 +146,10 @@ class Campaign:
         return self.sample <= d["digitization"] if stage == P5 else up is None or u in d[up]
 
     def ready(self, stage: str) -> list:
-        opened = self.runs_open() if stage == "digitization" else None
+        opened = self.runs_open() if stage in vc.STAGES else None      # later stages too: a continued campaign has their inputs
+        runs = (lambda u: vc._contributing_runs(self.cr, u)) if stage == "package_parquet" else (lambda u: {u})
         return [u for u in self.units[stage] if u not in self.done[stage] and u not in self.flying[stage]
-                and (stage, u) not in self.aside and (opened is None or u in opened) and self.inputs_done(stage, u)]
+                and (stage, u) not in self.aside and (opened is None or runs(u) <= opened) and self.inputs_done(stage, u)]
 
     def complete(self) -> bool:
         return all(set(self.units[s]) <= self.done[s] for s in self.units)
@@ -136,7 +157,8 @@ class Campaign:
     def next_wave(self) -> tuple | None:
         """The most downstream full wave; a partial one only when no stage has a full one (the node would idle)."""
         self.gates_first = self.gates_first and bool(self.failed_gates() or self.flying[P5] or self.flying[BLOCK])
-        ready = {s: self.ready(s) if not self.gates_first or s in (P5, BLOCK) else [] for s in ORDER}
+        # verification too: a continued campaign needs new chunk reports before it can repeat a block
+        ready = {s: self.ready(s) if not self.gates_first or s in (P5, BLOCK, vc.VERIFY) else [] for s in ORDER}
         for full in (True, False):
             for s in ORDER:
                 n = WAVES[self.cname].get(s, (1, 0))[0]
@@ -177,6 +199,8 @@ class Allocations:
         self.rec, self.a, self.logs = rec, a, logs
         self.name, self.request, self.retry_at, self.refused = f"v23-{cname}-{rec['digest'][:8]}", None, 0.0, 0.0
         self.names = {}         # reservation -> job id, as squeue lists them
+        self.earlier = tuple(f"v23-{cname}-{x['digest'][:8]}." for x in rec.get("continues") or [])
+        self.earlier_jobs = False       # jobs of a record this one continues still exist
         self.over = ""          # the budget has no room for another allocation
 
     def ledger(self, kind: str, resv: str, **k):
@@ -227,6 +251,7 @@ class Allocations:
         if r.returncode:
             return None
         out = {}
+        self.earlier_jobs = bool(self.earlier) and any(x.split("|", 4)[4].startswith(self.earlier) for x in r.stdout.splitlines())
         for line in r.stdout.splitlines():
             jid, state, left, nodes, name = line.split("|", 4)
             if not name.startswith(self.name + "."):
@@ -245,9 +270,10 @@ class Allocations:
             subprocess.run(["scancel", j], timeout=120)
 
     def busy(self) -> bool:
-        """Steps of an earlier driver still run, or Slurm did not say: no node may be given work yet."""
+        """Steps of an earlier driver still run, jobs of a continued record exist, or Slurm did not say: no node may
+        be given work yet."""
         jobs = self.jobs()
-        if jobs is None:
+        if jobs is None or self.earlier_jobs:
             return True
         try:        # not squeue -s: it leaves out steps started with --overlap, which the waves are
             out = [subprocess.run(["scontrol", "show", "step", j], capture_output=True, text=True, timeout=120, check=True).stdout
@@ -385,7 +411,12 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
         if final == 0:
             say("all units accepted and the final checks pass; next: runbook, Release")
             return 0
-        used = {w["node"] for w in waves}
+        used = [w["node"] for w in waves]
+        slow = [w for w in waves if not stop and used.count(w["node"]) == 1
+                and time.time() - w["t0"] > 60 * SLOW_AFTER.get(c.cname, {}).get(w["stage"], float("inf"))]
+        live = vc.live_jobs() if slow else None
+        shared = {w["node"] for w in slow if live is not None and c.nearly_done(w, live)}
+        used = set(used) - shared
         free = [(left, j, n) for j, (state, left, nodes) in jobs.items() for n in nodes if n not in used and (j, n) not in bad]
         waiting = False
         if not stop and not c.gates_first and c.failed_gates():     # read from disk before anything starts, whatever happened before
@@ -399,7 +430,8 @@ def run(c: Campaign, al: Allocations, logs: Path, poll_s: float = 15) -> int:
                     stop = f"nothing more can run; units that need a decision: {c.aside or 'none'}"
                 break
             stage, us = nxt
-            fit = sorted(x for x in free if x[0] >= WAVES[c.cname][stage][1])
+            fit = sorted((x for x in free if x[0] >= WAVES[c.cname][stage][1] and not (x[2] in shared and stage in (P5, BLOCK, FINAL))),
+                         key=lambda x: (x[2] in shared, x))         # an empty node first
             if not fit:
                 waiting = True
                 break
@@ -466,9 +498,11 @@ def main(argv=None) -> int:
         return 1
     logs = a.record.parent / "logs"
     logs.mkdir(exist_ok=True)
-    lock = open(Path(rec["budget"]["ledger"]).with_suffix(f".{a.campaign}.lock"), "a")
+    ledgers = [rec["budget"]["ledger"], *(rec["budget"].get("earlier_ledgers") or [])]
+    locks = [open(Path(x).with_suffix(f".{a.campaign}.lock"), "a") for x in ledgers]        # held to the end
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for lock in locks:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as e:
         print(f"another driver runs this campaign, or this is not a login node ({e})")
         return 1

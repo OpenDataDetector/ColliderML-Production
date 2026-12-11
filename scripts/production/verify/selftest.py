@@ -336,6 +336,14 @@ def m_calo_len_mismatch(c):
     rewrite(c, "calo_cells", 0, lambda t: set_cell(t, "contrib_energies", 0, [[1.0], [0.5, 0.1], [0.2]]))
 
 
+def m_calo_negative(c):
+    rewrite(c, "calo_cells", 0, lambda t: set_cell(t, "contrib_energies", 0, [[1.0], [-0.5], [0.2]]))
+
+
+def m_calo_nan(c):
+    rewrite(c, "calo_cells", 0, lambda t: set_cell(t, "contrib_energies", 0, [[1.0], [float("nan")], [0.2]]))
+
+
 def m_track_len_mismatch(c):
     rewrite(c, "tracks", 0, lambda t: set_cell(t, "chi2", 0, [5.0, 5.0, 5.0]))
 
@@ -474,6 +482,8 @@ MUTATIONS = [  # name, function, check that must fail, substring that must appea
     ("generator_edge_broken", m_gen_broken_edge, "links", "generator daughters"),
     ("calo_contributor_lost", m_calo_contrib_lost, "links", "calo contributors"),
     ("calo_contribution_lengths", m_calo_len_mismatch, "links", "contribution lists of different length"),
+    ("calo_contribution_negative", m_calo_negative, "links", "negative or non-finite"),
+    ("calo_contribution_nan", m_calo_nan, "links", "negative or non-finite"),
     ("vertex_track_id_out_of_range", m_vtx_track_oor, "links", "vertex track id out of range"),
     ("vertex_n_tracks_vs_weights", m_vtx_ntracks_vs_weights, "vertices_content", "tracks with weight > 0.1"),
     ("vertex_truth_link_wrong", m_vtx_truth_wrong, "vertex_truth_links", "recomputed"),
@@ -602,6 +612,13 @@ def main():
         record("clean", "run_all", "pass", {"exception": repr(e)}, False)
 
     # mutations through the same entry point: the named check fails with the named reason
+    # a Geant4 step of exactly zero energy passes and is counted
+    mc = work / "mut" / "calo_contribution_zero" / "cand"
+    shutil.copytree(clean, mc)
+    rewrite(mc, "calo_cells", 0, lambda t: set_cell(t, "contrib_energies", 0, [[1.0], [0.0], [0.2]]))
+    r = checks.links(mc, list(range(NEV)), OBJECTS)
+    record("calo_contribution_zero", "links", "pass", r.to_dict(), r.passed and r.info["calo_contributions_of_zero_energy"] == 1)
+
     for mname, fn, target, reason in MUTATIONS:
         mc = work / "mut" / mname / "cand"
         shutil.copytree(clean, mc)

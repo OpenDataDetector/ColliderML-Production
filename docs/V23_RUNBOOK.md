@@ -132,6 +132,30 @@ COLLIDERML_REPLACE_ACCEPTED=5 srun -N1 -n1 -c256 bash scripts/cli/run_runs_inter
 `CONFIG.yaml` is the stage config named in the launch spec. The verification and the block of a replaced chunk are no
 longer valid, and the driver repeats them. Replacing a run also makes its later stages invalid: replace those in order.
 
+### Correcting a check during the production
+
+If a verification check itself is wrong, the correction is a new commit, so it needs a new launch record. The new record
+can continue the old one: the data made under the old record stay accepted, and every check runs again (P5,
+verification, blocks, final checks). The freeze allows this only if the commits differ in checks, control code, tests and
+documents, and if the configs, images and inputs are the same.
+
+Use a second checkout next to the first one (same parent folder), and do not touch the first checkout. `R` is the old run
+folder, `R2` a new one. The old driver can run until the freeze has finished.
+
+```bash
+cp $R/*_manifest.json $R2/                     # and $R2/DECISIONS.md, with the decision on this correction
+$PY scripts/production/prepare_v23.py --authorization $R2/authorization.json --by "NAME" --decision $R2/DECISIONS.md \
+    --continues $R/launch_record.json --continues-digest OLD_DIGEST
+$C freeze ...                                  # as in section 3, with the files of R2
+touch $R/STOP                                  # wait until the old driver has ended
+setsid nohup $PY scripts/production/run_v23.py $R2/launch_record.json --launch-digest NEW_DIGEST \
+    --campaign hard_scatter > $R2/hard_scatter.log 2>&1 &
+```
+
+The new driver does not start work while the old driver or its jobs exist. Use `R2`, its digest and the second checkout
+in every later command, the release included. The old chunk reports are kept in `<version>/verification/attempts/`. The
+P5 and block reports are replaced.
+
 ## 6. Release
 
 When the driver reports a complete campaign, in a job of one node:

@@ -133,6 +133,15 @@ def main() -> int:
     return rc
 
 
+def continued(a):
+    """(commit, launch digest) -> made under a record that --launch-record continues?"""
+    if not a.launch_record:
+        return lambda sha, digest: False
+    import v23_control as vc
+    rec = vc.load_record(a.launch_record, a.launch_digest)
+    return lambda sha, digest: vc.continued_attempt(rec, sha, digest)
+
+
 def admitted_shas(a) -> list[str]:
     """Code SHAs whose packaging attempts count: --approved-sha, plus (with --launch-record) the reuse the frozen
     record admits for package_parquet (accepted_shas; the production spec names none, a rehearsal record may)."""
@@ -158,7 +167,7 @@ def _check_and_write(a, c, vdir) -> int:
             f = str(vdir / "parquet" / g / pub / f"{prefix}.{g}.{pub}.events{s:07d}-{e:07d}.parquet")
             per_chunk[(s, e)].add(f)
             expected_files.add(f)
-    admitted = admitted_shas(a)         # the launch record is read once, not once per chunk
+    admitted, earlier = admitted_shas(a), continued(a)         # the launch record is read once, not once per chunk
     for i, (s, e) in enumerate(windows):
         recs = sorted(glob.glob(str(pdir / f"chunk{i}_attempt*.json")), key=attempt_no)
         if not recs:
@@ -169,7 +178,8 @@ def _check_and_write(a, c, vdir) -> int:
             problems.append(f"chunk {i}: latest attempt {attempt_no(recs[-1])} is {last.get('status')}/"
                             f"{last.get('return_code')}; resolve it before finalizing")
             continue
-        if (last.get("git") or {}).get("sha") not in admitted:
+        sha = (last.get("git") or {}).get("sha")
+        if sha not in admitted and not earlier(sha, last.get("launch_digest")):
             problems.append(f"chunk {i}: accepted attempt ran {(last.get('git') or {}).get('sha')}, not the approved SHA"
                             f" (nor a reuse the launch record admits)")
         man = last.get("container_record") or {}

@@ -308,6 +308,54 @@ def test_retry_gates_runs_nothing_else_until_they_pass(fake):
     assert fake.c.next_wave()[0] == "pandora_reco"
 
 
+@pytest.mark.parametrize("left, minutes, extra", [(2, 90, 1), (3, 90, 0), (1, 15, 0)])
+def test_a_wave_with_slow_units_shares_its_node_once(fake, monkeypatch, left, minutes, extra):
+    """The last units of every wave never finish. The node takes one more wave, never a third."""
+    fake.ok = {("digitization", u) for u in range(20)} | {("p5", 0)} | {("block", k) for k in (0, 1)}
+    fake.c.scan()
+    polls, clock = [], [0.0]
+    monkeypatch.setattr(vc, "unit_state", lambda r, cr, s, u, j: {"state": "accepted" if (s, u) in fake.ok else "running"})
+    monkeypatch.setattr(rv.time, "time", lambda: clock[0])
+
+    def popen(cmd, **k):
+        stage, us = cmd[-1]
+        fake.started.append((stage, us, cmd[cmd.index("-w") + 1]))
+        fake.ok |= {(stage, u) for u in us[:-left]}
+        return argparse.Namespace(poll=lambda: None, returncode=None)
+
+    monkeypatch.setattr(rv.subprocess, "Popen", popen)
+    monkeypatch.setattr(rv.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 60 * minutes / 12))
+
+    def jobs():
+        polls.append(1)
+        if len(polls) > 12:
+            raise KeyboardInterrupt
+        return {"1": ("RUNNING", 200, ["n1"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    with pytest.raises(KeyboardInterrupt):
+        rv.run(fake.c, al, fake.log, poll_s=0)
+    assert fake.started[0][0] == "pandora_reco" and len(fake.started) == 1 + extra
+
+
+def test_a_gate_never_shares_a_node(fake, monkeypatch):
+    fake.c.next_wave = lambda: ("p5", [0]) if fake.started else ("digitization", [0])
+    clock, n = [0.0], []
+    monkeypatch.setattr(vc, "unit_state", lambda r, cr, s, u, j: {"state": "running"})
+    monkeypatch.setattr(rv.time, "time", lambda: clock[0])
+    monkeypatch.setattr(rv.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + 3600))
+    monkeypatch.setattr(rv.subprocess, "Popen", lambda cmd, **k: fake.started.append(cmd[-1]) or argparse.Namespace(poll=lambda: None))
+
+    def jobs():
+        n.append(1)
+        if len(n) > 4:
+            raise KeyboardInterrupt
+        return {"1": ("RUNNING", 200, ["n1"])}
+    al = argparse.Namespace(jobs=jobs, want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
+    with pytest.raises(KeyboardInterrupt):
+        rv.run(fake.c, al, fake.log, poll_s=0)
+    assert fake.started == [("digitization", [0])]
+
+
 def test_silent_slurm_is_counted_and_ends_the_driver(fake, monkeypatch):
     n = []
     al = argparse.Namespace(jobs=lambda: n.append(1), want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
@@ -415,3 +463,39 @@ def test_a_lock_that_cannot_be_cleared_ends_the_wait(fake, monkeypatch):
                             want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
     assert rv.run(fake.c, al, fake.log, poll_s=0) == 1
     assert "still locked" in fake.c.aside["digitization", 3] and t[0] - 1e9 < 3000
+
+
+def test_a_continued_campaign_repeats_the_checks_and_makes_only_missing_data(fake):
+    """The data of the first 12 runs were accepted under the earlier record; its checks do not count."""
+    d = "e" * 64
+    fake.rec["continues"] = [{"digest": d}]
+    fake.ok = {("digitization", u) for u in range(20)} | {("pandora_reco", u) for u in range(12)} | \
+              {("reco_tables", u) for u in range(12)} | {("package_parquet", u) for u in range(15)}
+    tb = fake.c.vdir / "tracking_bound.json"
+    tb.parent.mkdir(parents=True)
+    res = [{"check": "x", "expected": 1, "examined": 1, "failed": 0, "skipped": 0, "pass": True}]
+    tb.write_text(json.dumps({"all_pass": True, "results": res, "meta": {"launch_digest": d}}))
+    fake.c.scan()
+    assert fake.c.failed_gates() == [], "the passing report of the earlier record is not a failure"
+    assert fake.run(nodes=("n1",)) == 0
+    s = fake.started
+    assert s[0][0] == "p5" and not at(s, "digitization")
+    assert sorted(u for x in s if x[0] == "pandora_reco" for u in x[1]) == list(range(12, 20))
+    assert sorted(u for x in s if x[0] == "verify" for u in x[1]) == list(range(26))
+    late = next(i for i, x in enumerate(s) if x[0] == "pandora_reco" and max(x[1]) > 16)
+    assert {u for x in s[:late] if x[0] == "block" for u in x[1]} >= {0, 1}, "no later run before both blocks pass again"
+    for doc in ({"all_pass": False, "results": res, "meta": {"launch_digest": d}},
+                {"all_pass": True, "results": res, "meta": {"launch_digest": "f" * 64}}, {}):
+        tb.write_text(json.dumps(doc))
+        fake.ok.discard(("p5", 0))
+        assert fake.c.failed_gates() == ["p5 0"], doc
+
+
+def test_no_work_while_jobs_of_the_continued_record_exist(tmp_path, monkeypatch):
+    rec = {"digest": "d" * 64, "continues": [{"digest": "e" * 64}], "budget": {"ledger": str(tmp_path / "l.jsonl")}}
+    al = rv.Allocations(rec, CAMP, argparse.Namespace(nodes=4, time="04:00:00", allocations=2), tmp_path)
+    out = f"5|RUNNING|1:00:00|n1|v23-{CAMP}-eeeeeeee.x\n"
+    monkeypatch.setattr(rv.subprocess, "run", lambda cmd, **k: argparse.Namespace(stdout=out, returncode=0))
+    assert al.busy() and al.jobs() == {}
+    out = ""
+    assert not al.busy()
