@@ -152,8 +152,9 @@ setsid nohup $PY scripts/production/run_v23.py $R2/launch_record.json --launch-d
     --campaign hard_scatter > $R2/hard_scatter.log 2>&1 &
 ```
 
-The new driver does not start work while the old driver or its jobs exist. The old verification reports are kept in
-`<version>/verification/attempts/`.
+The new driver does not start work while the old driver or its jobs exist. Use `R2`, its digest and the second checkout
+in every later command, the release included. The old chunk reports are kept in `<version>/verification/attempts/`. The
+P5 and block reports are replaced.
 
 ## 6. Release
 

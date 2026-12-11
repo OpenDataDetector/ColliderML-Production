@@ -39,6 +39,9 @@ def test_a_continuation_names_the_earlier_record_and_passes_the_production_rules
     c = {"record": str(camp.record), "digest": old["digest"], "approved_sha": SHA}
     assert rec["continues"] == [c] and rec["authorization"]["continues"] == c
     assert vc.production_record_problems(rec) == []
+    # what the earlier record used counts against the same cap; only this record's entries are its own
+    Path(old["budget"]["ledger"]).write_text(json.dumps({"kind": "reservation", "reservation": "r", "nodes": 2, "time_limit_h": 3}) + "\n")
+    assert vc._ledger_entries(rec) == [] and vc.budget(rec, verbose=False)[1]["consumed"] == 6
     for bad in (dict(continues=[dict(c, digest="0" * 64)]), dict(continues=[]), dict(continues=[c, {"digest": "x"}])):
         assert any("continues" in x for x in vc.production_record_problems(rec | bad)), bad
     assert any("continues" in x for x in vc.production_record_problems(old | {"continues": [c]})), "no authorization for it"

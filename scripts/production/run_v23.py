@@ -147,7 +147,8 @@ class Campaign:
     def next_wave(self) -> tuple | None:
         """The most downstream full wave; a partial one only when no stage has a full one (the node would idle)."""
         self.gates_first = self.gates_first and bool(self.failed_gates() or self.flying[P5] or self.flying[BLOCK])
-        ready = {s: self.ready(s) if not self.gates_first or s in (P5, BLOCK) else [] for s in ORDER}
+        # verification too: a continued campaign needs new chunk reports before it can repeat a block
+        ready = {s: self.ready(s) if not self.gates_first or s in (P5, BLOCK, vc.VERIFY) else [] for s in ORDER}
         for full in (True, False):
             for s in ORDER:
                 n = WAVES[self.cname].get(s, (1, 0))[0]
@@ -481,7 +482,7 @@ def main(argv=None) -> int:
         return 1
     logs = a.record.parent / "logs"
     logs.mkdir(exist_ok=True)
-    ledgers = [rec["budget"]["ledger"]] + [vc.load_record(x["record"], x["digest"])["budget"]["ledger"] for x in rec.get("continues") or []]
+    ledgers = [rec["budget"]["ledger"], *(rec["budget"].get("earlier_ledgers") or [])]
     locks = [open(Path(x).with_suffix(f".{a.campaign}.lock"), "a") for x in ledgers]        # held to the end
     try:
         for lock in locks:

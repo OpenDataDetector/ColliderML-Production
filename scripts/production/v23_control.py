@@ -1019,6 +1019,7 @@ def freeze(spec_path: str, out: str, authorization: str | None = None, authoriza
     if old:
         rec["authorization"]["continues"] = auth["continues"]
         rec["continues"] = [auth["continues"], *(old.get("continues") or [])]
+        rec["budget"]["earlier_ledgers"] = [old["budget"]["ledger"], *(old["budget"].get("earlier_ledgers") or [])]
     problems = []
     if production:
         problems += [f"production staging root: rehearsal-only setting {x} refused" for x in rehearsal_relaxations(spec)]
@@ -2563,9 +2564,11 @@ def _sacct(ids: list[str]) -> dict:
     return res
 
 
-def _ledger_entries(rec) -> list[dict]:
-    ledger = Path(rec["budget"]["ledger"])
-    return [json.loads(l) for l in ledger.read_text().splitlines() if l.strip()] if ledger.exists() else []
+def _ledger_entries(rec, earlier: bool = False) -> list[dict]:
+    """earlier: with the ledgers of the records this one continues (what they used counts against the same cap)."""
+    b = rec["budget"]
+    return [json.loads(l) for p in [b["ledger"], *((b.get("earlier_ledgers") or []) if earlier else [])]
+            if Path(p).exists() for l in Path(p).read_text().splitlines() if l.strip()]
 
 
 def budget(rec: dict, add_node_hours: float = 0.0, verbose: bool = True, entries=None) -> tuple[bool, dict]:
@@ -2575,7 +2578,7 @@ def budget(rec: dict, add_node_hours: float = 0.0, verbose: bool = True, entries
     per-unit rate x (1 + retry allowance), plus verification of every chunk not yet verified. Double counting of
     units of pending reservations is accepted (conservative)."""
     b = rec["budget"]
-    entries = _ledger_entries(rec) if entries is None else entries
+    entries = _ledger_entries(rec, earlier=True) if entries is None else entries
     jobs_of = {e["reservation"]: e["job_id"] for e in entries if e.get("kind") == "submitted"}
     acct = _sacct(sorted(set(jobs_of.values())))
     released = {e["reservation"] for e in entries if e.get("kind") == "released"}     # asked for and not granted
