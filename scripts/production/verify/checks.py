@@ -293,8 +293,8 @@ def links(cand, expected_events, objects=None) -> Result:
             if len(cc["contrib_particle_ids"]) != len(cc["contrib_energies"]) or any(
                     len(a) != len(b) for a, b in zip(cc["contrib_particle_ids"], cc["contrib_energies"])):
                 r.fail(f"event {e}: calo contribution lists of different length")
-            if any(not x >= 0 for xs in cc["contrib_energies"] for x in xs):       # also NaN
-                r.fail(f"event {e}: negative or NaN calo contribution energy")
+            if any(not 0 <= x < float("inf") for xs in cc["contrib_energies"] for x in xs):       # also NaN
+                r.fail(f"event {e}: negative or non-finite calo contribution energy")
             zero = sum(x == 0 for xs in cc["contrib_energies"] for x in xs)
             if zero:
                 r.info["calo_contributions_of_zero_energy"] = r.info.get("calo_contributions_of_zero_energy", 0) + zero
