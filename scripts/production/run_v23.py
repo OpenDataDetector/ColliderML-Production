@@ -102,9 +102,19 @@ class Campaign:
         flying = {s: self.flying[s] - set(ended if s == stage else ()) for s in (P5, BLOCK)}
         out = {f"{s} {u}" for s in (P5, BLOCK) for u in self.units[s] if u not in flying[s]
                and (self.gate(s, u).exists() or (s == BLOCK and self.incomplete(u).exists()))}
-        if not flying[P5] and (self.vdir / "tracking_bound.json").exists() and not self.finished(P5, 0):
+        tb = self.vdir / "tracking_bound.json"
+        if not flying[P5] and tb.exists() and not self.finished(P5, 0) and not self.earlier_pass(tb):
             out.add("p5 0")
         return sorted(out | set(vc.ext_stopped(self.cr) if self.ea else []))
+
+    def earlier_pass(self, f: Path) -> bool:
+        """A passing report of a record this one continues: made again, like a missing one."""
+        try:
+            d = json.loads(f.read_text())
+            return d.get("all_pass") is True and not vc.result_invariant_problems(d) and \
+                d["meta"]["launch_digest"] in [x["digest"] for x in self.rec.get("continues") or []]
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            return False
 
     def runs_open(self) -> set:
         if not self.done[P5]:
@@ -126,9 +136,10 @@ class Campaign:
         return self.sample <= d["digitization"] if stage == P5 else up is None or u in d[up]
 
     def ready(self, stage: str) -> list:
-        opened = self.runs_open() if stage == "digitization" else None
+        opened = self.runs_open() if stage in vc.STAGES else None      # later stages too: a continued campaign has their inputs
+        runs = (lambda u: vc._contributing_runs(self.cr, u)) if stage == "package_parquet" else (lambda u: {u})
         return [u for u in self.units[stage] if u not in self.done[stage] and u not in self.flying[stage]
-                and (stage, u) not in self.aside and (opened is None or u in opened) and self.inputs_done(stage, u)]
+                and (stage, u) not in self.aside and (opened is None or runs(u) <= opened) and self.inputs_done(stage, u)]
 
     def complete(self) -> bool:
         return all(set(self.units[s]) <= self.done[s] for s in self.units)
@@ -177,6 +188,8 @@ class Allocations:
         self.rec, self.a, self.logs = rec, a, logs
         self.name, self.request, self.retry_at, self.refused = f"v23-{cname}-{rec['digest'][:8]}", None, 0.0, 0.0
         self.names = {}         # reservation -> job id, as squeue lists them
+        self.earlier = tuple(f"v23-{cname}-{x['digest'][:8]}." for x in rec.get("continues") or [])
+        self.earlier_jobs = False       # jobs of a record this one continues still exist
         self.over = ""          # the budget has no room for another allocation
 
     def ledger(self, kind: str, resv: str, **k):
@@ -227,6 +240,7 @@ class Allocations:
         if r.returncode:
             return None
         out = {}
+        self.earlier_jobs = bool(self.earlier) and any(x.split("|", 4)[4].startswith(self.earlier) for x in r.stdout.splitlines())
         for line in r.stdout.splitlines():
             jid, state, left, nodes, name = line.split("|", 4)
             if not name.startswith(self.name + "."):
@@ -245,9 +259,10 @@ class Allocations:
             subprocess.run(["scancel", j], timeout=120)
 
     def busy(self) -> bool:
-        """Steps of an earlier driver still run, or Slurm did not say: no node may be given work yet."""
+        """Steps of an earlier driver still run, jobs of a continued record exist, or Slurm did not say: no node may
+        be given work yet."""
         jobs = self.jobs()
-        if jobs is None:
+        if jobs is None or self.earlier_jobs:
             return True
         try:        # not squeue -s: it leaves out steps started with --overlap, which the waves are
             out = [subprocess.run(["scontrol", "show", "step", j], capture_output=True, text=True, timeout=120, check=True).stdout
@@ -466,9 +481,11 @@ def main(argv=None) -> int:
         return 1
     logs = a.record.parent / "logs"
     logs.mkdir(exist_ok=True)
-    lock = open(Path(rec["budget"]["ledger"]).with_suffix(f".{a.campaign}.lock"), "a")
+    ledgers = [rec["budget"]["ledger"]] + [vc.load_record(x["record"], x["digest"])["budget"]["ledger"] for x in rec.get("continues") or []]
+    locks = [open(Path(x).with_suffix(f".{a.campaign}.lock"), "a") for x in ledgers]        # held to the end
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        for lock in locks:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError as e:
         print(f"another driver runs this campaign, or this is not a login node ({e})")
         return 1

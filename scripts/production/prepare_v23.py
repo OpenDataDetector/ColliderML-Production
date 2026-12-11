@@ -6,7 +6,9 @@
   prepare_v23.py --production                            links of both campaigns in the staging tree
   prepare_v23.py --authorization OUT.json --by NAME --decision FILE [--decision FILE ...]
                                                          the authorization file for this commit, to be read and signed
-                                                         off by NAME (freeze needs its sha256)
+                                                         off by NAME (freeze needs its sha256); with --continues
+                                                         LAUNCH.json --continues-digest D it also admits the data made
+                                                         under that record
 Every form first writes scripts/cli/env_setup.yaml of this checkout from the template if it is missing. Nothing that
 exists is overwritten."""
 import argparse
@@ -92,14 +94,16 @@ def pilot(out: Path, campaign: str, ref: str):
     print(out / "launch_spec.yaml")
 
 
-def authorization(out: Path, by: str, decisions: list):
+def authorization(out: Path, by: str, decisions: list, record: Path | None = None, digest: str | None = None):
+    earlier = {"continues": {"record": str(record.resolve()), "digest": digest,
+                             "approved_sha": vc.load_record(record, digest)["approved_sha"]}} if record else {}
     head = subprocess.run(["git", "-C", str(vc.REPO), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
     with open(out, "x") as f:
         f.write(json.dumps({
             "approved_sha": head, "authorized_by": by, "date": str(datetime.date.today()), "purpose": "production",
             "launch_spec": {"path": str(SPEC.relative_to(vc.REPO)), "sha256": vc.sha256_file(SPEC)},
             "verifier_digests": vc._verifier_digests(str(vc.repo_path("scripts/production/verify"))),
-            "decision_records": {os.path.realpath(d): vc.sha256_file(d) for d in decisions}}, indent=1) + "\n")
+            "decision_records": {os.path.realpath(d): vc.sha256_file(d) for d in decisions}} | earlier, indent=1) + "\n")
     out.chmod(0o440)
     print(f"{out}\nsha256 {vc.sha256_file(out)}")
 
@@ -111,6 +115,7 @@ def main():
     ap.add_argument("--campaign", choices=sorted(PILOT), default="hard_scatter")
     ap.add_argument("--ref", default="origin/release/v23", help="pilot: the pushed branch that holds this commit")
     ap.add_argument("--by"); ap.add_argument("--decision", action="append", default=[])
+    ap.add_argument("--continues", type=Path); ap.add_argument("--continues-digest")
     a = ap.parse_args()
     env_setup()
     if a.pilot:
@@ -121,7 +126,9 @@ def main():
     else:
         if not a.by or not a.decision:
             ap.error("--authorization needs --by and --decision")
-        authorization(a.authorization.resolve(), a.by, a.decision)
+        if bool(a.continues) != bool(a.continues_digest):
+            ap.error("--continues and --continues-digest go together")
+        authorization(a.authorization.resolve(), a.by, a.decision, a.continues, a.continues_digest)
 
 
 if __name__ == "__main__":

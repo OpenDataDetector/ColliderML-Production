@@ -415,3 +415,39 @@ def test_a_lock_that_cannot_be_cleared_ends_the_wait(fake, monkeypatch):
                             want=lambda j: None, request=None, over="", refused=0, a=argparse.Namespace(allocations=1))
     assert rv.run(fake.c, al, fake.log, poll_s=0) == 1
     assert "still locked" in fake.c.aside["digitization", 3] and t[0] - 1e9 < 3000
+
+
+def test_a_continued_campaign_repeats_the_checks_and_makes_only_missing_data(fake):
+    """The data of the first 12 runs were accepted under the earlier record; its checks do not count."""
+    d = "e" * 64
+    fake.rec["continues"] = [{"digest": d}]
+    fake.ok = {("digitization", u) for u in range(20)} | {("pandora_reco", u) for u in range(12)} | \
+              {("reco_tables", u) for u in range(12)} | {("package_parquet", u) for u in range(15)}
+    tb = fake.c.vdir / "tracking_bound.json"
+    tb.parent.mkdir(parents=True)
+    res = [{"check": "x", "expected": 1, "examined": 1, "failed": 0, "skipped": 0, "pass": True}]
+    tb.write_text(json.dumps({"all_pass": True, "results": res, "meta": {"launch_digest": d}}))
+    fake.c.scan()
+    assert fake.c.failed_gates() == [], "the passing report of the earlier record is not a failure"
+    assert fake.run(nodes=("n1",)) == 0
+    s = fake.started
+    assert s[0][0] == "p5" and not at(s, "digitization")
+    assert sorted(u for x in s if x[0] == "pandora_reco" for u in x[1]) == list(range(12, 20))
+    assert sorted(u for x in s if x[0] == "verify" for u in x[1]) == list(range(26))
+    late = next(i for i, x in enumerate(s) if x[0] == "pandora_reco" and max(x[1]) > 16)
+    assert {u for x in s[:late] if x[0] == "block" for u in x[1]} >= {0, 1}, "no later run before both blocks pass again"
+    for doc in ({"all_pass": False, "results": res, "meta": {"launch_digest": d}},
+                {"all_pass": True, "results": res, "meta": {"launch_digest": "f" * 64}}, {}):
+        tb.write_text(json.dumps(doc))
+        fake.ok.discard(("p5", 0))
+        assert fake.c.failed_gates() == ["p5 0"], doc
+
+
+def test_no_work_while_jobs_of_the_continued_record_exist(tmp_path, monkeypatch):
+    rec = {"digest": "d" * 64, "continues": [{"digest": "e" * 64}], "budget": {"ledger": str(tmp_path / "l.jsonl")}}
+    al = rv.Allocations(rec, CAMP, argparse.Namespace(nodes=4, time="04:00:00", allocations=2), tmp_path)
+    out = f"5|RUNNING|1:00:00|n1|v23-{CAMP}-eeeeeeee.x\n"
+    monkeypatch.setattr(rv.subprocess, "run", lambda cmd, **k: argparse.Namespace(stdout=out, returncode=0))
+    assert al.busy() and al.jobs() == {}
+    out = ""
+    assert not al.busy()

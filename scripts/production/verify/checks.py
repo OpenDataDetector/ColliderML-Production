@@ -201,7 +201,8 @@ def links(cand, expected_events, objects=None) -> Result:
     hit ids in range, no repeats within a track, per-track lists of equal length, hit_ids/hit_outlier nesting
     equal, local keys 0..N-1, particle ids of hits, simhits, track majorities and calo contributions resolvable
     in truth/particles, simhit ids in range, PFO track and cluster indices in range and unrepeated, cluster
-    cells exist, calo contribution lists of equal length with positive energies and no repeated particle,
+    cells exist, calo contribution lists of equal length with energies >= 0 (Geant4 writes a step of exactly 0 about
+    once in 1e10; info counts them) and no repeated particle,
     generator daughters either generator rows or truth particles, vertex ids 0..N-1. Unit = (event, object)."""
     r = Result("links")
     objs = [o for o in (objects or LINK_COLS) if shards(cand, o)]
@@ -292,8 +293,11 @@ def links(cand, expected_events, objects=None) -> Result:
             if len(cc["contrib_particle_ids"]) != len(cc["contrib_energies"]) or any(
                     len(a) != len(b) for a, b in zip(cc["contrib_particle_ids"], cc["contrib_energies"])):
                 r.fail(f"event {e}: calo contribution lists of different length")
-            if any(x <= 0 for xs in cc["contrib_energies"] for x in xs):
-                r.fail(f"event {e}: non-positive calo contribution energy")
+            if any(not x >= 0 for xs in cc["contrib_energies"] for x in xs):       # also NaN
+                r.fail(f"event {e}: negative or NaN calo contribution energy")
+            zero = sum(x == 0 for xs in cc["contrib_energies"] for x in xs)
+            if zero:
+                r.info["calo_contributions_of_zero_energy"] = r.info.get("calo_contributions_of_zero_energy", 0) + zero
             if any(len(set(xs)) != len(xs) for xs in cc["contrib_particle_ids"]):
                 r.fail(f"event {e}: a particle contributes twice to one cell")
             if pids is not None:
